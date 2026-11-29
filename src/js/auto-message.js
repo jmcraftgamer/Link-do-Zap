@@ -32,6 +32,11 @@ function prettyPhone(phone) {
   return '+' + String(phone || '').replace(/\D/g, '');
 }
 
+function formatAutoMessageCount(value, singular, plural) {
+  const count = Number(value) || 0;
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
 function preview(text, n) {
   const t = String(text || '');
   return t.length > n ? t.substring(0, n) + '...' : t;
@@ -224,7 +229,7 @@ class AutoMessageManager {
         this.state = blankState();
         this.state.chats = chats; // o historico de cada conta e preservado
         this.state.zapId = id;
-        this.addLog('info', `Conta alterada - nova campanha iniciada com o zap ${id}${lost ? ` (${lost} mensagem(ns) da fila anterior descartada(s))` : ''}`);
+        this.addLog('info', `Conta alterada - nova campanha iniciada com o zap ${id}${lost ? ` (${formatAutoMessageCount(lost, 'mensagem da fila anterior descartada', 'mensagens da fila anterior descartadas')})` : ''}`);
       } else {
         this.state.zapId = id;
       }
@@ -308,12 +313,12 @@ class AutoMessageManager {
         const text = typeof a.text === 'string' ? a.text : '';
         const repeat = Math.min(10, Math.max(1, parseInt(a.repeat, 10) || 1));
         const files = this.resolveFiles(a.files, attachments);
-        if (!nums.length) { notes.push('acao send sem numeros validos - ignorada'); continue; }
-        if (!text.trim() && !files.length) { notes.push('acao send sem texto nem arquivo - ignorada'); continue; }
+        if (!nums.length) { notes.push('ação send sem números válidos — ignorada'); continue; }
+        if (!text.trim() && !files.length) { notes.push('ação send sem texto nem arquivo — ignorada'); continue; }
         // Verificador: nao deixa codigo/markdown/marcador/texto de sistema entrar na fila.
         if (text.trim()) {
           const v = verifyMessage(text.trim());
-          if (!v.ok) { notes.push(`acao send reprovada pelo verificador (${v.reason}) - ignorada`); continue; }
+          if (!v.ok) { notes.push(`ação send reprovada pelo verificador (${v.reason}) — ignorada`); continue; }
         }
         for (const phone of nums) {
           this.addRecipient(phone);
@@ -332,7 +337,7 @@ class AutoMessageManager {
             scheduled++;
           }
         }
-        notes.push(`${nums.length} numero(s) x${repeat} agendado(s)`);
+        notes.push(formatAutoMessageCount(nums.length * repeat, 'mensagem agendada', 'mensagens agendadas'));
       } else if (type === 'delete') {
         const nums = this.resolveNumbers(a.numbers);
         const res = await this.deleteFor(nums);
@@ -341,15 +346,15 @@ class AutoMessageManager {
         const nums = this.resolveNumbers(a.numbers);
         let added = 0;
         for (const n of nums) if (this.addRecipient(n)) added++;
-        notes.push(`${added} numero(s) registrado(s)`);
+        notes.push(formatAutoMessageCount(added, 'número registrado', 'números registrados'));
       } else {
-        notes.push(`acao desconhecida "${type}" ignorada`);
+        notes.push(`ação desconhecida "${type}" ignorada`);
       }
     }
 
     if (scheduled > 0) {
       this.state.status = 'running';
-      this.addLog('info', `${scheduled} mensagem(ns) colocada(s) na fila - intervalo de 5 minutos entre contatos`);
+      this.addLog('info', `${formatAutoMessageCount(scheduled, 'mensagem colocada na fila', 'mensagens colocadas na fila')} - intervalo de 5 minutos entre contatos`);
       this.startRunner();
     }
     this.save();
@@ -372,15 +377,15 @@ class AutoMessageManager {
           const how = await this._deps.deleteMessage(this.state.zapId, e.msgId);
           ok++;
           this.state.sent = this.state.sent.filter(s => s !== e);
-          this.addLog('success', `Mensagem apagada de ${prettyPhone(phone)} (${how === 'mine' ? 'apagada so para voce' : 'apagada para todos'})`);
-          this.pushSystem(`Mensagem apagada de ${this.displayContact(phone)} (${how === 'mine' ? 'apagada so para voce' : 'apagada para todos'})`);
+          this.addLog('success', `Mensagem apagada de ${prettyPhone(phone)} (${how === 'mine' ? 'apagada só para você' : 'apagada para todos'})`);
+          this.pushSystem(`Mensagem apagada de ${this.displayContact(phone)} (${how === 'mine' ? 'apagada só para você' : 'apagada para todos'})`);
         } catch (err) {
           fail++;
           this.addLog('error', `Falha ao apagar mensagem de ${prettyPhone(phone)}: ${err.message}`);
         }
       }
     }
-    return `${ok} apagada(s), ${fail} sem exclusao`;
+    return `${formatAutoMessageCount(ok, 'apagada', 'apagadas')}, ${formatAutoMessageCount(fail, 'falha na exclusão', 'falhas na exclusão')}`;
   }
 
   // ------------------------------------------------------------
@@ -414,8 +419,9 @@ class AutoMessageManager {
         }
         this.state.status = 'done';
         this.state.nextAt = 0;
-        this.addLog('success', 'Fila concluida - nenhum contato pendente');
-        this.pushSystem(`Fila concluida - ${this.state.queue.filter(q => q.status === 'sent').length} mensagem(ns) enviada(s)`);
+        const sentCount = this.state.queue.filter(q => q.status === 'sent').length;
+        this.addLog('success', 'Fila concluída — nenhum contato pendente');
+        this.pushSystem(`Fila concluída — ${formatAutoMessageCount(sentCount, 'mensagem enviada', 'mensagens enviadas')}`);
         this.save();
         this.emitUpdate();
         break;
@@ -428,7 +434,7 @@ class AutoMessageManager {
         st = String((r && r.status) || r || '');
       } catch (_) {}
       if (st !== 'ready') {
-        this.addLog('warning', `Zap ${this.state.zapId || '(sem conta)'} nao conectado (${st || 'desconhecido'}) - aguardando reconexao para enviar a ${prettyPhone(item.phone)}`);
+        this.addLog('warning', `Zap ${this.state.zapId || '(sem conta)'} não conectado (${st || 'desconhecido'}) — aguardando reconexão para enviar a ${prettyPhone(item.phone)}`);
         this.emitUpdate();
         await this.sleep(this._delays.ready);
         continue;
@@ -458,7 +464,7 @@ class AutoMessageManager {
         if (this.state.recipients[item.phone]) this.state.recipients[item.phone].status = 'sent';
 
         const more = this.pendingCount() > 0;
-        this.addLog('success', `Enviado para ${prettyPhone(item.phone)} (${done}/${total})${more ? ' - proxima em 5:00' : ' - fila sem proximos'}`);
+        this.addLog('success', `Enviado para ${prettyPhone(item.phone)} (${done}/${total})${more ? ' — próxima em 5:00' : ' — fila sem próximos'}`);
         this.pushSystem(`Mensagem enviada para ${this.displayContact(item.phone)}`);
         if (item.text) this.pushSystem(item.text);
         this.state.nextAt = more ? Date.now() + this._delays.contact : 0;
@@ -478,10 +484,10 @@ class AutoMessageManager {
           item.status = 'failed';
           if (this.state.recipients[item.phone]) this.state.recipients[item.phone].status = 'failed';
           if (permanent) {
-            this.addLog('error', `Falha ao enviar para ${prettyPhone(item.phone)}: numero nao esta no WhatsApp (descartado)`);
-            this.pushSystem(`Falha ao enviar para ${this.displayContact(item.phone)}: numero nao esta no WhatsApp`);
+            this.addLog('error', `Falha ao enviar para ${prettyPhone(item.phone)}: número não está no WhatsApp (descartado)`);
+            this.pushSystem(`Falha ao enviar para ${this.displayContact(item.phone)}: número não está no WhatsApp`);
           } else {
-            this.addLog('error', `Falha ao enviar para ${prettyPhone(item.phone)} apos ${MAX_ATTEMPTS} tentativas: ${item.error}`);
+            this.addLog('error', `Falha ao enviar para ${prettyPhone(item.phone)} após ${MAX_ATTEMPTS} tentativas: ${item.error}`);
             this.pushSystem(`Falha ao enviar para ${this.displayContact(item.phone)}: ${item.error}`);
           }
           this.save();
@@ -535,8 +541,8 @@ class AutoMessageManager {
   stop() {
     if (this.state.status === 'running') {
       this.state.status = 'stopped';
-      this.addLog('warning', 'Campanha parada pelo usuario - fila preservada');
-      this.pushSystem('Campanha parada pelo usuario - fila preservada');
+      this.addLog('warning', 'Campanha parada pelo usuário — fila preservada');
+      this.pushSystem('Campanha parada pelo usuário — fila preservada');
     }
     this.state.nextAt = 0;
     this.wake();
@@ -553,8 +559,8 @@ class AutoMessageManager {
       this.save();
       return false;
     }
-    this.addLog('info', `Retomada automatica apos reinicio - ${pending} mensagem(ns) pendente(s)`);
-    this.pushSystem(`Retomada automatica apos reinicio - ${pending} mensagem(ns) pendente(s)`);
+    this.addLog('info', `Retomada automática após reinício — ${formatAutoMessageCount(pending, 'mensagem pendente', 'mensagens pendentes')}`);
+    this.pushSystem(`Retomada automática após reinício — ${formatAutoMessageCount(pending, 'mensagem pendente', 'mensagens pendentes')}`);
     this.emitUpdate();
     this.startRunner();
     return true;

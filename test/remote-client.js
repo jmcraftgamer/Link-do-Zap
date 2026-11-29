@@ -66,6 +66,9 @@ function createFakeHttp() {
       if (method === 'GET' && path === '/api/v1/zaps/z1/conversations') {
         return Promise.resolve([{ chatId: 'x@c.us' }]);
       }
+      if (method === 'GET' && path === '/api/v1/zaps/z1/activity') {
+        return Promise.resolve({ ok: true, day: '2026-11-28', hourly: [1] });
+      }
       if (method === 'GET' && path.endsWith('/history?limit=50')) {
         return Promise.resolve({ messages: [{ body: 'oi' }] });
       }
@@ -290,6 +293,9 @@ async function main() {
     const { remote, httpStub } = makeRemote(createTokenStore('tok-1'));
     const convs = await remote.whatsappConversations('z1');
     assert.deepStrictEqual(convs, [{ chatId: 'x@c.us' }]);
+    const activity = await remote.messageActivity('z1');
+    assert.strictEqual(activity.hourly[0], 1);
+    assert.strictEqual(lastCall(httpStub).path, '/api/v1/zaps/z1/activity');
 
     await remote.whatsappMessages('z1', 'x@c.us');
     assert.strictEqual(lastCall(httpStub).path, '/api/v1/zaps/z1/conversations/x%40c.us/messages');
@@ -422,6 +428,8 @@ async function main() {
     assert.deepStrictEqual(lastCall(httpStub), { method: 'POST', path: '/api/v1/zaps/z1/billing/pay', body: { period: '2026-10', signature: 'data:image/png;base64,abc' } });
     await remote.billingExtend('z1', '2026-10', 5, 'acordo', 'req-1');
     assert.deepStrictEqual(lastCall(httpStub), { method: 'POST', path: '/api/v1/zaps/z1/billing/extend', body: { period: '2026-10', days: 5, reason: 'acordo', requestId: 'req-1' } });
+    await remote.billingCancel('z1', '2026-10', 'isencao');
+    assert.deepStrictEqual(lastCall(httpStub), { method: 'POST', path: '/api/v1/zaps/z1/billing/cancel', body: { period: '2026-10', reason: 'isencao' } });
 
     const providers = await remote.loadProviders();
     assert.deepStrictEqual(providers, [{ id: 'p1' }]);

@@ -86,15 +86,15 @@
           </svg>
         </div>
         <h1>Conectar ao servidor</h1>
-        <p class="lead">O bot roda na VPS. Entre com o endereco do servidor e a senha administrativa para gerenciar seus Zaps.</p>
+        <p class="lead">O aplicativo roda na VPS. Entre com o endereço do servidor e a senha administrativa para gerenciar seus Zaps.</p>
         <div class="gate-server" id="gateServerLine" style="display:none"></div>
-        <label for="gateUrl" id="gateUrlLabel">Endereco do servidor</label>
+        <label for="gateUrl" id="gateUrlLabel">Endereço do servidor</label>
         <input id="gateUrl" name="url" type="text" spellcheck="false" placeholder="http://203.0.113.10:3000" />
         <label for="gatePassword">Senha administrativa</label>
         <input id="gatePassword" name="password" type="password" placeholder="Sua senha" />
         <button class="gate-submit" id="gateSubmit" type="submit">Entrar</button>
         <div class="gate-status" id="gateStatus"></div>
-        <div class="gate-hint">A senha fica apenas nesta maquina. O trafego vai direto para o seu servidor.</div>
+        <div class="gate-hint">A senha fica apenas nesta máquina. O tráfego vai direto para o seu servidor.</div>
       </form>
     `;
     document.body.appendChild(gate);
@@ -116,7 +116,7 @@
       const lead = gate.querySelector('p.lead');
       if (urlLabel) urlLabel.style.display = 'none';
       urlInput.style.display = 'none';
-      if (lead) lead.textContent = 'O bot roda na VPS. Entre com a senha administrativa para gerenciar seus Zaps.';
+      if (lead) lead.textContent = 'O aplicativo roda na VPS. Entre com a senha administrativa para gerenciar seus Zaps.';
       if (serverLine) {
         serverLine.textContent = `Servidor: ${fixedUrl.replace(/^https?:\/\//, '')}`;
         serverLine.style.display = 'flex';
@@ -138,14 +138,14 @@
       event.preventDefault();
       const url = urlInput.value.trim();
       const password = passInput.value;
-      if (!url) return setStatus('Informe o endereco do servidor.', 'error');
+      if (!url) return setStatus('Informe o endereço do servidor.', 'error');
       if (!password) return setStatus('Informe a senha administrativa.', 'error');
       submit.disabled = true;
       try {
         if (url.replace(/\/+$/, '') !== api.remoteAuth.getServerUrl()) {
           api.remoteAuth.setServerUrl(url);
         }
-        setStatus('Testando conexao...');
+        setStatus('Testando conexão...');
         await api.remoteAuth.health();
         setStatus('Entrando...');
         await api.remoteAuth.login(password);
@@ -163,7 +163,7 @@
         const message = err && err.message ? err.message : String(err);
         if (/401|senha/i.test(message)) setStatus('Senha incorreta.', 'error');
         else if (/ECONNREFUSED|ENOTFOUND|tempo esgotado|fetch failed/i.test(message)) {
-          setStatus('Nao foi possivel falar com o servidor. Confira o IP, a porta e o firewall.', 'error');
+          setStatus('Não foi possível falar com o servidor. Confira o IP, a porta e o firewall.', 'error');
         } else {
           setStatus(message, 'error');
         }
@@ -186,7 +186,7 @@
       api.onAuthExpired(() => {
         if (document.getElementById('remoteGate')) return;
         pendingReload = appLoaded;
-        showGate('Sua sessao expirou. Entre novamente.');
+        showGate('Sua sessão expirou. Entre novamente.');
       });
     } catch (_) {}
   }
@@ -205,10 +205,10 @@
         const status = err && err.status;
         if (status === 401 || status === 403) {
           api.remoteAuth.logout();
-          showGate('Sua sessao expirou. Entre novamente.');
+          showGate('Sua sessão expirou. Entre novamente.');
           return;
         }
-        showGate('Nao foi possivel falar com o servidor. Confira o IP e se o servico esta no ar.');
+        showGate('Não foi possível falar com o servidor. Confira o IP e se o serviço está no ar.');
         return;
       }
     }

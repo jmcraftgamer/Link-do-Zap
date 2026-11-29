@@ -3,13 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://api.openai.com https://api.groq.com https://api.openrouter.ai https://generativelanguage.googleapis.com https://api.deepseek.com https://api.mistral.ai;">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self' https://api.openai.com https://api.groq.com https://api.openrouter.ai https://generativelanguage.googleapis.com https://api.deepseek.com https://api.mistral.ai;">
 
   <title>Link no WhatsApp</title>
   <link rel="icon" type="image/svg+xml" href="assets/icon.svg">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="css/styles.css">
 </head>
 <body>
@@ -30,7 +27,7 @@
           <circle cx="11" cy="11" r="8"/>
           <line x1="21" y1="21" x2="16.65" y2="16.65"/>
         </svg>
-        <input type="text" placeholder="Buscar Zaps, nmeros..." id="searchInput" autocomplete="off">
+        <input type="text" placeholder="Buscar Zaps, números..." id="searchInput" autocomplete="off">
         <button class="search-clear" id="searchClear" title="Limpar busca" style="display:none">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <line x1="18" y1="6" x2="6" y2="18"/>
@@ -47,7 +44,7 @@
             <div class="search-dd-label">Sugestes</div>
             <div id="searchSuggestList"></div>
           </div>
-          <div class="search-dd-empty" id="searchDdEmpty" style="display:none">Nenhuma sugesto</div>
+          <div class="search-dd-empty" id="searchDdEmpty" style="display:none">Nenhuma sugestão</div>
         </div>
       </div>
 
@@ -60,18 +57,6 @@
             <line x1="12" y1="16" x2="12.01" y2="16"/>
           </svg>
           <span class="server-error-count" id="serverErrorCount">0</span>
-        </button>
-        <button class="icon-btn" title="Configuraes">
-          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#111111" stroke-width="2">
-            <circle cx="12" cy="12" r="3"/>
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-          </svg>
-        </button>
-        <button class="icon-btn profile-btn" title="Perfil">
-          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#111111" stroke-width="2">
-            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
-            <circle cx="12" cy="7" r="4"/>
-          </svg>
         </button>
       </div>
 
@@ -143,7 +128,7 @@
             <svg class="menu-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
             </svg>
-            <span>Conversas</span>
+            <span>Conversas Beta</span>
           </a>
           <a href="#" class="menu-item" data-page="treinamento">
             <svg class="menu-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
@@ -168,7 +153,7 @@
               <circle cx="12" cy="12" r="3"/>
               <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
             </svg>
-            <span>Configuraes</span>
+            <span>Configurações</span>
           </a>
           <a href="#" class="menu-item" data-page="ajuda">
             <svg class="menu-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2">
@@ -263,11 +248,12 @@
             <div class="panel-header-card">
               <div class="panel-header-left">
                 <div class="panel-header-icon" id="zapPanelIcon">
-                  <svg class="panel-icon-default" viewBox="0 0 24 24" width="30" height="30">
+                  <svg class="panel-icon-default" viewBox="0 0 24 24" width="42" height="42">
                     <path fill="#000000" d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 01-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 01-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 012.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0012.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 005.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 00-3.48-8.413z"/>
                   </svg>
                   <img class="panel-icon-img" id="zapPanelIconImg" alt="" style="display:none">
-                  <button type="button" class="panel-icon-edit" id="panelEditIcon" title="Trocar icone do Zap">
+                  <div class="panel-status-dot" id="zapPanelStatus" title="Status"></div>
+                  <button type="button" class="panel-icon-edit" id="panelEditIcon" title="Trocar ícone do Zap">
                     <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                       <path d="M17 3a2.83 2.83 0 0 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/>
                     </svg>
@@ -281,15 +267,10 @@
                         <path d="M17 3a2.83 2.83 0 0 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/>
                       </svg>
                     </button>
-                    <div class="panel-status-dot" id="zapPanelStatus" title="Status"></div>
-                    <label class="panel-auto-reply">
-                      <input type="checkbox" id="panelAutoReply" checked>
-                      <span>Ativar auto-resposta</span>
-                    </label>
                   </div>
                   <div class="panel-header-phone-row">
                     <span class="panel-header-phone" id="zapPanelPhone">+55 11 99999-9999</span>
-                    <button class="panel-copy-btn" id="copyZapPhone" title="Copiar numero">
+                    <button class="panel-copy-btn" id="copyZapPhone" title="Copiar número">
                       <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
                         <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
                         <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
@@ -302,6 +283,9 @@
                 </div>
               </div>
               <div class="panel-header-right">
+                <label class="panel-auto-reply" title="Ativar auto-resposta">
+                  <input type="checkbox" id="panelAutoReply" checked aria-label="Ativar auto-resposta">
+                </label>
                 <button class="panel-log-btn" id="zapPanelLog" title="Ver Log">
                   <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
                     <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
@@ -321,7 +305,7 @@
                   <polyline points="23 4 23 10 17 10"/>
                   <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
                 </svg>
-                Salvar alteracoes
+                Salvar alterações
               </button>
               <button class="btn-delete-zap" id="panelDeleteZap">
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
@@ -334,11 +318,11 @@
 
             <!-- Charts -->
             <div class="panel-section">
-              <div class="panel-section-title">Estatisticas</div>
+              <div class="panel-section-title">Estatísticas</div>
               <div class="chart-box">
                 <div class="chart-box-header">
-                  <div class="chart-box-title">Atividade da IA - ultimas 12 horas</div>
                   <div class="chart-box-value" id="usageValue">0</div>
+                  <div class="chart-box-peak" id="usagePeak">Sem respostas hoje</div>
                 </div>
                 <canvas class="chart-canvas" id="usageChart"></canvas>
                 <div class="chart-tooltip" id="usageTooltip"></div>
@@ -351,10 +335,10 @@
               <div class="panel-personality-list" id="panelPersonalityList"></div>
               <div class="model-config-row panel-area-row" id="panelAreaRow" style="display:none">
                 <div>
-                  <div class="model-config-label">Area de atuacao</div>
-                  <div class="model-config-hint">Ex: Psicologia, Dentista, Advogado</div>
+                  <div class="model-config-label">Área de atuação</div>
+                  <div class="model-config-hint">Exemplo: Psicologia, Dentista, Direito</div>
                 </div>
-                <input type="text" class="panel-area-input" id="panelArea" placeholder="Sua area de atuacao...">
+                <input type="text" class="panel-area-input" id="panelArea" placeholder="Sua área de atuação...">
               </div>
               <button type="button" class="panel-add-personality" id="addPersonalityBtn">
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2">
@@ -373,7 +357,7 @@
                 <span class="toggle-slider"></span>
                 <span class="panel-enabled-label" id="panelInstantReplyLabel">Responder instantaneamente</span>
               </label>
-              <div class="model-config-hint panel-instant-hint">Ignora o sorteio de tempo (15s, 25s ou 35s) e comeca a responder na hora.</div>
+              <div class="model-config-hint panel-instant-hint">Ignora o sorteio de tempo (15, 25 ou 35 segundos) e começa a responder na hora.</div>
             </div>
 
             <!-- Assinatura -->
@@ -382,7 +366,7 @@
               <label class="panel-enabled-toggle">
                 <input type="checkbox" id="panelSubscriptionEnabled">
                 <span class="toggle-slider"></span>
-                <span class="panel-enabled-label" id="panelSubscriptionLabel">Cobranca de assinatura desativada</span>
+                <span class="panel-enabled-label" id="panelSubscriptionLabel">Cobrança de assinatura desativada</span>
               </label>
               <div class="panel-subscription-config" id="panelSubscriptionConfig" style="display:none">
                 <div class="panel-subscription-fields">
@@ -395,8 +379,8 @@
                   </div>
                   <div class="model-config-row">
                     <div>
-                      <div class="model-config-label">Carencia</div>
-                      <div class="model-config-hint">Dias apos o vencimento</div>
+                      <div class="model-config-label">Carência</div>
+                      <div class="model-config-hint">Dias após o vencimento</div>
                     </div>
                     <input type="number" min="0" max="365" class="panel-area-input panel-billing-number" id="panelBillingGraceDays" value="3">
                   </div>
@@ -413,20 +397,20 @@
                   <button type="button" class="btn btn-outline btn-sm" id="panelManageSubscription">Gerenciar assinatura</button>
                 </div>
               </div>
-              <div class="model-config-hint panel-subscription-hint">Ao ativar, o Zap entra na lista de assinaturas. Faturas atrasadas bloqueiam mensagens apos a carencia.</div>
+              <div class="model-config-hint panel-subscription-hint">Ao ativar, o Zap entra na lista de assinaturas. Faturas atrasadas bloqueiam mensagens após a carência.</div>
             </div>
 
-            <!-- Horario de atendimento -->
+            <!-- Horário de atendimento -->
             <div class="panel-section">
-              <div class="panel-section-title">Horario de atendimento</div>
+              <div class="panel-section-title">Horário de atendimento</div>
               <label class="panel-enabled-toggle">
                 <input type="checkbox" id="panelWorkHours">
                 <span class="toggle-slider"></span>
-                <span class="panel-enabled-label" id="panelWorkHoursLabel">Responder so no horario definido</span>
+                <span class="panel-enabled-label" id="panelWorkHoursLabel">Responder só no horário definido</span>
               </label>
               <div class="model-config-row" id="panelWorkHoursRow" style="display:none">
                 <div>
-                  <div class="model-config-label">Inicio</div>
+                  <div class="model-config-label">Início</div>
                   <input type="time" class="panel-area-input" id="panelWorkStart" value="08:00">
                 </div>
                 <div>
@@ -440,10 +424,10 @@
                 <label style="display:inline-flex; align-items:center; gap:4px"><input type="checkbox" class="panel-work-day" value="3"> Qua</label>
                 <label style="display:inline-flex; align-items:center; gap:4px"><input type="checkbox" class="panel-work-day" value="4"> Qui</label>
                 <label style="display:inline-flex; align-items:center; gap:4px"><input type="checkbox" class="panel-work-day" value="5"> Sex</label>
-                <label style="display:inline-flex; align-items:center; gap:4px"><input type="checkbox" class="panel-work-day" value="6"> Sab</label>
+                <label style="display:inline-flex; align-items:center; gap:4px"><input type="checkbox" class="panel-work-day" value="6"> Sáb</label>
                 <label style="display:inline-flex; align-items:center; gap:4px"><input type="checkbox" class="panel-work-day" value="0"> Dom</label>
               </div>
-              <div class="model-config-hint">Fora desse horario a IA nao responde e a mensagem nem e enviada para ela.</div>
+              <div class="model-config-hint">Fora desse horário, a IA não responde e a mensagem nem é enviada para ela.</div>
             </div>
 
             <!-- Providers -->
@@ -466,7 +450,7 @@
               <div class="panel-models-footer">
                 <div>
                   <div class="model-config-label">Trocar modelo automaticamente</div>
-                  <div class="model-config-hint">Se um modelo falhar, usa o proximo disponivel</div>
+                  <div class="model-config-hint">Se um modelo falhar, usa o próximo disponível.</div>
                 </div>
                 <label class="toggle-switch">
                   <input type="checkbox" id="panelAutoSwitch" checked>
@@ -508,19 +492,19 @@
                     </span>
                   </div>
                   <div class="server-metrics">
-                    <span class="server-metric" id="serverZapsMetric">
-                      <strong id="serverInfoZaps">0</strong>
-                      <span id="serverInfoZapsLabel">Zaps</span>
-                    </span>
-                    <span class="server-metrics-sep">·</span>
                     <span class="server-metric" id="serverUptimeMetric">
                       <span id="serverUptimeLabel">Servidor</span>
                       <strong id="serverInfoUptime">parado</strong>
                     </span>
+                    <span class="server-metrics-sep">·</span>
+                    <span class="server-metric" id="serverZapsMetric">
+                      <strong id="serverInfoZaps">0</strong>
+                      <span id="serverInfoZapsLabel">Zaps</span>
+                    </span>
                   </div>
                 </div>
               </div>
-              <button type="button" class="server-power-btn restart" id="serverRestartBtn" title="Reinicia a VPS inteira. O bot volta sozinho em cerca de 1 minuto.">
+              <button type="button" class="server-power-btn restart" id="serverRestartBtn" title="Reinicia a VPS inteira. O aplicativo volta sozinho em cerca de 1 minuto.">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
                   <polyline points="21 3 21 9 15 9"/>
@@ -532,11 +516,11 @@
 
           <div class="server-terminal-card">
             <div class="server-terminal" id="serverTerminal">
-              <div class="server-terminal-empty" id="serverTerminalEmpty">Nenhum evento ainda. Os eventos do servidor aparecerao aqui.</div>
+              <div class="server-terminal-empty" id="serverTerminalEmpty">Nenhum evento ainda. Os eventos do servidor aparecerão aqui.</div>
             </div>
             <form class="server-terminal-bar" id="serverTerminalForm" autocomplete="off">
               <span class="server-terminal-prompt">$</span>
-              <input type="text" class="server-terminal-input" id="serverTerminalInput" placeholder="Digite um comando (ex.: status, zaps, ajuda)" autocomplete="off" spellcheck="false">
+              <input type="text" class="server-terminal-input" id="serverTerminalInput" placeholder="Digite um comando (exemplo: status, zaps, ajuda)" autocomplete="off" spellcheck="false">
               <button type="button" class="server-term-action" id="serverTerminalCopy" title="Copiar todo o terminal" aria-label="Copiar terminal">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <rect x="9" y="9" width="12" height="12" rx="2"/>
@@ -568,7 +552,7 @@
           </div>
 
           <!-- Erros recentes e status dos Zaps (dados reais do servidor) -->
-          <section class="server-health" aria-label="Saude do servidor">
+          <section class="server-health" aria-label="Saúde do servidor">
             <div class="health-card errors-card" id="serverRecentErrorsCard">
               <div class="health-head">
                 <div class="health-head-left">
@@ -606,7 +590,7 @@
           </section>
 
           <!-- Analises da VPS: disco e RAM em tempo real -->
-          <section class="server-analytics" aria-label="Analises do servidor">
+          <section class="server-analytics" aria-label="Análises do servidor">
             <div class="analytics-card storage-card" id="storageCard">
               <div class="analytics-head">
                 <div class="analytics-head-left">
@@ -647,12 +631,11 @@
                     </svg>
                   </span>
                   <div class="analytics-titles">
-                    <h3>Memoria RAM em tempo real</h3>
+                    <h3>Memória RAM em tempo real</h3>
                     <p id="ramSubtitle">Aguardando dados do servidor...</p>
                   </div>
                 </div>
                 <div class="analytics-head-right">
-                  <span class="live-badge" id="ramLiveBadge"><span class="live-dot"></span><span id="ramLiveLabel">AO VIVO</span></span>
                   <div class="analytics-figure">
                     <strong id="ramUsedGb">--</strong>
                     <span id="ramTotalGb">de -- GB</span>
@@ -683,9 +666,9 @@
                 <div class="chart-empty" id="ramChartEmpty">Coletando amostras...</div>
               </div>
               <div class="analytics-foot">
-                <span class="foot-item"><i class="legend-dot ram"></i>Bot agora: <strong id="ramProcessLabel">--</strong></span>
+                <span class="foot-item"><i class="legend-dot ram"></i>Aplicativo agora: <strong id="ramProcessLabel">--</strong></span>
                 <span class="foot-item">Pico: <strong id="ramPeakLabel">--</strong></span>
-                <span class="foot-item">Media: <strong id="ramAvgLabel">--</strong></span>
+                <span class="foot-item">Média: <strong id="ramAvgLabel">--</strong></span>
                 <span class="foot-item" id="ramSwapItem">Swap: <strong id="ramSwapLabel">--</strong></span>
               </div>
             </div>
@@ -701,14 +684,14 @@
         <!-- Page: Contatos -->
         <div class="page" id="page-contatos">
           <h1 class="page-title">Contatos</h1>
-          <p class="page-subtitle">Gerencie os contatos dos seus nmeros</p>
+          <p class="page-subtitle">Gerencie os contatos dos seus números</p>
           <div class="contacts-zaps-list" id="contactsZapsList"></div>
         </div>
 
         <!-- Page: Assinaturas -->
         <div class="page" id="page-assinaturas">
           <h1 class="page-title">Assinaturas</h1>
-          <p class="page-subtitle">Acompanhe vencimentos, pagamentos e carencia de cada Zap</p>
+          <p class="page-subtitle">Acompanhe vencimentos, pagamentos e carência de cada Zap</p>
           <div class="billing-list" id="billingList"></div>
         </div>
 
@@ -779,7 +762,7 @@
                     </svg>
                   </button>
                 </div>
-                <div class="chat-input-hint">Mensagem manual — a IA não responde enquanto você envia</div>
+                <div class="chat-input-hint">Mensagem manual — a IA não responde enquanto você envia mensagens</div>
               </div>
             </div>
           </div>
@@ -840,7 +823,7 @@
             <div class="page-header-row">
               <div>
                 <h1 class="page-title">Provedores de IA</h1>
-                <p class="page-subtitle">Gerencie seus provedores de inteligncia artificial</p>
+                <p class="page-subtitle">Gerencie seus provedores de inteligência artificial</p>
               </div>
               <div class="page-actions" style="margin:0">
                 <button class="btn btn-primary" id="addProviderBtn">
@@ -896,7 +879,7 @@
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <polyline points="20 6 9 17 4 12"/>
                 </svg>
-                Salvar alteraes
+                Salvar alterações
               </button>
             </div>
 
@@ -909,7 +892,7 @@
                     <line x1="12" y1="5" x2="12" y2="19"/>
                     <line x1="5" y1="12" x2="19" y2="12"/>
                   </svg>
-                  Adicionar API
+                  Adicionar chave API
                 </button>
               </div>
               <div class="prov-keys-list" id="provKeysList"></div>
@@ -937,16 +920,16 @@
           </div>
         </div>
 
-        <!-- Page: Relatorios -->
+        <!-- Page: Relatórios -->
         <div class="page" id="page-relatorios">
-          <h1 class="page-title">Relatorios</h1>
-          <p class="page-subtitle">Visualize estatsticas e relatorios</p>
+          <h1 class="page-title">Relatórios</h1>
+          <p class="page-subtitle">Visualize estatísticas e relatórios</p>
         </div>
 
         <!-- Page: Configuracoes -->
         <div class="page" id="page-configuracoes">
-          <h1 class="page-title">Configuraes</h1>
-          <p class="page-subtitle">Configure as preferncias do sistema</p>
+          <h1 class="page-title">Configurações</h1>
+          <p class="page-subtitle">Configure as preferências do sistema</p>
         </div>
 
         <!-- Page: Mensagem Automática -->
@@ -958,8 +941,8 @@
               <svg viewBox="0 0 24 24" width="44" height="44" fill="none" stroke="#bbb" stroke-width="1.5">
                 <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
               </svg>
-              <p>Converse com a IA: escreva o pedido, os numeros e o que enviar.<br>
-              Ex: <strong>"Envie boa noite para +5532999999999"</strong></p>
+              <p>Converse com a IA: escreva o pedido, os números e o que enviar.<br>
+              Exemplo: <strong>"Envie boa noite para +5532999999999"</strong></p>
             </div>
           </div>
 
@@ -999,7 +982,7 @@
         <!-- Page: Ajuda -->
         <div class="page" id="page-ajuda">
           <h1 class="page-title">Ajuda</h1>
-          <p class="page-subtitle">Precisa de ajuda? Estamos aqui para voc</p>
+          <p class="page-subtitle">Precisa de ajuda? Estamos aqui para você</p>
         </div>
       </div>
     </div>
@@ -1015,26 +998,26 @@
       <div class="modal-body">
         <div class="form-group">
           <label for="zapName">Nome do Zap</label>
-          <input type="text" id="zapName" placeholder="Ex: Atendimento Loja XYZ">
+          <input type="text" id="zapName" placeholder="Exemplo: Atendimento Loja XYZ">
         </div>
         <div class="form-group">
-          <label for="zapNumber">Nmero do WhatsApp</label>
+          <label for="zapNumber">Número do WhatsApp</label>
           <input type="tel" id="zapNumber" placeholder="+55 11 99999-9999">
         </div>
         <div class="form-group">
           <label for="zapPersonality">Personalidade</label>
           <p class="form-hint">Escolha como a IA deve agir e responder</p>
           <select id="zapPersonality" class="cselect-source">
-            <option value="padrao" selected>Padro - Jovem de 17 anos, descontraido</option>
-            <option value="vendedor">Vendedor - Tecnicas do FBI, experiente e divertido</option>
-            <option value="atendente">Atendente - Loja, educado e prestativo</option>
-            <option value="especialista">Especialista - Profissional em uma rea</option>
+            <option value="padrao" selected>Padrão — Jovem de 17 anos, descontraído</option>
+            <option value="vendedor">Vendedor — Técnicas do FBI, experiente e divertido</option>
+            <option value="atendente">Atendente — Loja, educado e prestativo</option>
+            <option value="especialista">Especialista — Profissional em uma área</option>
           </select>
         </div>
         <div class="form-group" id="zapAreaGroup" style="display:none">
-          <label for="zapArea">rea de Atuao</label>
-          <p class="form-hint">Ex: Psicologia, Dentista, Direito, Contabilidade, etc.</p>
-          <input type="text" id="zapArea" placeholder="Ex: Psicologia">
+          <label for="zapArea">Área de Atuação</label>
+          <p class="form-hint">Exemplo: Psicologia, Dentista, Direito, Contabilidade, entre outros.</p>
+          <input type="text" id="zapArea" placeholder="Exemplo: Psicologia">
         </div>
         <div class="form-group">
           <label>Provedores de IA</label>
@@ -1045,9 +1028,9 @@
         </div>
         <div class="form-group" id="zapModelGroup" style="display:none">
           <label>Modelo</label>
-          <p class="form-hint">Escola um modelo especfico ou use a automtica (melhor para pior)</p>
+          <p class="form-hint">Escolha um modelo específico ou use a seleção automática (da melhor para a pior)</p>
           <select id="zapModel" class="cselect-source">
-            <option value="auto">Automtico (Melhor para Pior)</option>
+            <option value="auto">Automático (da melhor para a pior)</option>
           </select>
         </div>
         <div class="form-actions">
@@ -1068,12 +1051,12 @@
       <div class="modal-body">
         <div class="form-group">
           <label for="personalityName">Nome da personalidade</label>
-          <input type="text" id="personalityName" placeholder="Ex: Vendedor de carros">
+          <input type="text" id="personalityName" placeholder="Exemplo: Vendedor de carros">
         </div>
         <div class="form-group">
-          <label for="personalityPrompt">Instrucoes</label>
+          <label for="personalityPrompt">Instruções</label>
           <p class="form-hint">Descreva como essa personalidade deve falar e se comportar.</p>
-          <textarea id="personalityPrompt" class="personality-textarea" rows="10" placeholder="Voce e..."></textarea>
+          <textarea id="personalityPrompt" class="personality-textarea" rows="10" placeholder="Você é..."></textarea>
         </div>
         <div class="form-actions">
           <button class="btn btn-outline" id="cancelPersonality">Cancelar</button>
@@ -1120,33 +1103,32 @@
         <div class="form-group">
           <label for="apiKey">Chave API</label>
           <input type="password" id="apiKey" placeholder="Cole sua chave API aqui" maxlength="8192" autocomplete="off" spellcheck="false">
-          <p class="form-hint">Pode ficar em branco apenas para provedores locais que no exigem autenticacao.</p>
+          <p class="form-hint">Pode ficar em branco apenas para provedores locais que não exigem autenticação.</p>
         </div>
         <div class="form-group">
           <label for="providerUrl">URL do Provedor</label>
           <input type="url" id="providerUrl" placeholder="https://api.openai.com/v1" maxlength="2048" autocomplete="off" spellcheck="false">
-          <p class="form-hint">Use a URL base compativel com OpenAI. O sistema adiciona /models e /chat/completions.</p>
+          <p class="form-hint">Use a URL base compatível com OpenAI. O sistema adiciona /models e /chat/completions.</p>
         </div>
 
         <section class="provider-model-editor-section">
           <div class="provider-model-editor-header">
             <div>
               <h3>Modelos</h3>
-              <p class="form-hint">Adicione manualmente ou busque os modelos disponiveis na API.</p>
+              <p class="form-hint">Adicione manualmente ou busque os modelos disponíveis na API.</p>
             </div>
             <div class="provider-model-editor-actions">
-              <button type="button" class="btn btn-outline btn-sm" id="discoverProviderModelsBtn">
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
-                  <path d="M20 11a8.1 8.1 0 0 0-15.5-2M4 4v5h5M4 13a8.1 8.1 0 0 0 15.5 2M20 20v-5h-5"/>
+              <button type="button" class="btn btn-plain provider-editor-icon-btn" id="discoverProviderModelsBtn" title="Buscar modelos" aria-label="Buscar modelos">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <circle cx="11" cy="11" r="7"/>
+                  <line x1="16.5" y1="16.5" x2="21" y2="21"/>
                 </svg>
-                Buscar Modelos
               </button>
-              <button type="button" class="btn btn-outline btn-sm" id="addProviderModelBtn">
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+              <button type="button" class="btn btn-plain provider-editor-icon-btn" id="addProviderModelBtn" title="Adicionar modelo" aria-label="Adicionar modelo">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                   <line x1="12" y1="5" x2="12" y2="19"/>
                   <line x1="5" y1="12" x2="19" y2="12"/>
                 </svg>
-                Adicionar Modelo
               </button>
             </div>
           </div>
@@ -1156,12 +1138,12 @@
             <input type="text" id="providerModelName" placeholder="Nome do modelo" maxlength="200" autocomplete="off">
             <input type="text" id="providerModelId" placeholder="ID do modelo" maxlength="500" autocomplete="off" spellcheck="false">
             <button type="button" class="btn btn-primary btn-sm" id="saveProviderModelBtn">Salvar Modelo</button>
-            <button type="button" class="btn btn-outline btn-sm" id="cancelProviderModelBtn">Cancelar</button>
+            <button type="button" class="btn btn-plain btn-sm" id="cancelProviderModelBtn">Cancelar</button>
           </div>
         </section>
       </div>
       <div class="modal-footer">
-        <button type="button" class="btn btn-outline" id="cancelProviderConfig">Cancelar</button>
+        <button type="button" class="btn btn-plain" id="cancelProviderConfig">Cancelar</button>
         <button type="button" class="btn btn-primary" id="saveProviderConfig">Salvar Provedor</button>
       </div>
     </div>
@@ -1188,12 +1170,12 @@
           <button type="button" class="btn btn-outline btn-sm" id="clearBillingSignature">Limpar</button>
         </div>
         <div class="billing-signature-pad">
-          <canvas id="billingSignatureCanvas" width="720" height="260" aria-label="Area para desenhar a assinatura"></canvas>
+          <canvas id="billingSignatureCanvas" width="720" height="260" aria-label="Área para desenhar a assinatura"></canvas>
           <span class="billing-signature-placeholder" id="billingSignaturePlaceholder">Desenhe sua assinatura aqui</span>
         </div>
         <label class="billing-irreversible-check">
           <input type="checkbox" id="billingPaymentConfirm">
-          <span>Confirmo que este pagamento e real e sera registrado de forma irreversivel.</span>
+          <span>Confirmo que este pagamento é real e será registrado de forma irreversível.</span>
         </label>
         <p class="billing-modal-status" id="billingPaymentStatus" role="status"></p>
       </div>
@@ -1209,7 +1191,7 @@
     <div class="modal modal-md">
       <div class="modal-header">
         <div>
-          <h2>Prorrogar carencia</h2>
+          <h2>Prorrogar carência</h2>
           <p class="billing-modal-subtitle" id="billingExtensionSubtitle"></p>
         </div>
         <button type="button" class="modal-close" id="closeBillingExtensionModal" aria-label="Fechar">&times;</button>
@@ -1221,14 +1203,14 @@
         </div>
         <div class="form-group">
           <label for="billingExtensionReason">Motivo (opcional)</label>
-          <input type="text" id="billingExtensionReason" maxlength="500" placeholder="Ex: acordo com o cliente">
+          <input type="text" id="billingExtensionReason" maxlength="500" placeholder="Exemplo: acordo com o cliente">
         </div>
         <div class="billing-extension-preview" id="billingExtensionPreview"></div>
         <p class="billing-modal-status" id="billingExtensionStatus" role="status"></p>
       </div>
       <div class="modal-footer">
         <button type="button" class="btn btn-outline" id="cancelBillingExtension">Cancelar</button>
-        <button type="button" class="btn btn-primary" id="confirmBillingExtension">Salvar prorrogacao</button>
+        <button type="button" class="btn btn-primary" id="confirmBillingExtension">Salvar prorrogação</button>
       </div>
     </div>
   </div>
@@ -1271,7 +1253,7 @@
         <div class="connect-pairing-form" id="pairingForm">
           <div class="form-group">
             <label for="pairingPhone">Número do celular do cliente</label>
-            <input type="tel" id="pairingPhone" placeholder="Ex: 5511999999999" autocomplete="off" inputmode="numeric">
+            <input type="tel" id="pairingPhone" placeholder="Exemplo: 5511999999999" autocomplete="off" inputmode="numeric">
             <p class="form-hint">Somente números, com DDI + DDD. O código é gerado automaticamente assim que o número estiver completo.</p>
           </div>
         </div>
@@ -1307,7 +1289,7 @@
       </div>
       <div class="modal-body">
         <div class="log-container" id="logContainer">
-          <p class="log-empty">Nenhuma atividade ainda. Envie uma mensagem para o nmero do Zap e veja o log aqui.</p>
+          <p class="log-empty">Nenhuma atividade ainda. Envie uma mensagem para o número do Zap e veja o log aqui.</p>
         </div>
       </div>
     </div>
@@ -1327,7 +1309,7 @@
         <button class="modal-close" id="closeZapContactsModal">&times;</button>
       </div>
       <div class="modal-body">
-        <p class="config-hint" style="margin-bottom: 16px;">Selecione quais contatos a IA est autorizada a responder.</p>
+        <p class="config-hint" style="margin-bottom: 16px;">Selecione quais contatos a IA está autorizada a responder.</p>
         <div class="zap-contacts-list" id="zapContactsList">
           <div class="spinner" style="margin: 20px auto;"></div>
         </div>
@@ -1345,17 +1327,17 @@
       <div class="modal-body">
         <div class="form-group">
           <label for="trainingTitle">Título (opcional)</label>
-          <input type="text" id="trainingTitle" placeholder="Ex: Cardápio, Preços, Sobre a loja...">
+          <input type="text" id="trainingTitle" placeholder="Exemplo: Cardápio, preços, sobre a loja...">
         </div>
         <div class="form-group">
           <label for="trainingContent">Conteúdo do treinamento</label>
           <p class="form-hint">Informações que a IA deve saber: produtos, preços, regras, horários, nome do negócio, como se comportar, etc.</p>
-          <textarea id="trainingContent" rows="8" placeholder="Ex: Somos a Chique Chique Bahia, loja de roupas..."></textarea>
+          <textarea id="trainingContent" rows="8" placeholder="Exemplo: Somos a Chique Chique Bahia, loja de roupas..."></textarea>
           <div class="form-hint" id="trainingCharCount">0 caracteres</div>
         </div>
         <div class="form-group">
           <label>Imagens (opcional)</label>
-          <p class="form-hint">Cardápios, catálogos, fotos. Dê um nome e diga sobre o que é cada imagem - assim a IA sabe qual mandar. Máx 5MB por imagem, até 10 imagens.</p>
+          <p class="form-hint">Cardápios, catálogos, fotos. Dê um nome e diga sobre o que é cada imagem — assim a IA sabe qual mandar. Máximo de 5 MB por imagem, até 10 imagens.</p>
           <input type="file" id="trainingImageInput" accept="image/*" multiple>
           <div id="trainingImagesList" class="training-images-list"></div>
         </div>
@@ -1364,13 +1346,13 @@
           <p class="form-hint">Cardápio digital, catálogo online, site. Quando o cliente pedir, a IA manda o link. Até 10 links.</p>
           <div class="link-add-row">
             <input type="text" id="trainingLinkUrl" placeholder="https://exemplo.com/cardapio">
-            <input type="text" id="trainingLinkDesc" placeholder="Nome/sobre o link (ex: Cardápio digital)">
+            <input type="text" id="trainingLinkDesc" placeholder="Nome ou descrição do link (exemplo: Cardápio digital)">
             <button type="button" class="btn btn-outline btn-sm" id="addTrainingLink">Adicionar</button>
           </div>
           <div id="trainingLinksList" class="training-images-list"></div>
         </div>
         <div class="form-actions">
-          <button class="btn btn-outline" id="cancelTraining">Cancelar</button>
+          <button class="btn btn-plain" id="cancelTraining">Cancelar</button>
           <button class="btn btn-primary" id="saveTraining">Salvar Treinamento</button>
         </div>
       </div>

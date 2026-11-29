@@ -627,7 +627,10 @@ REGRAS ANTI-ERRO (OBRIGATORIO):
             say('success', `Transcricao feita com ${c.p.name}.`);
             return text.trim();
           }
-          throw new Error('Transcricao vazia');
+          const emptyError = new Error('Transcricao vazia');
+          emptyError.kind = 'empty';
+          emptyError.defer = false;
+          throw emptyError;
         } catch (e) {
           lastErr = e;
           console.warn(`[TRANSCRIBE][${zapId}] falhou em ${c.p.name}: ${e.message}`);
@@ -848,9 +851,9 @@ NOME DO CLIENTE: ${contactName}
           }
           throw new Error(lastError);
         }
-        lastError = 'Resposta vazia';
+        lastError = new Error(`Resposta vazia (${entry.key})`);
       } catch (error) {
-        lastError = error;
+        lastError = new Error(`${error && error.message ? error.message : String(error)} (${entry.key})`);
         this.markModelFailed(entry.key);
         if (!useFallback) throw error;
         console.log(`[FALLBACK] Falha em ${entry.provider.name} / ${entry.model.id}: ${error.message}`);
@@ -864,6 +867,13 @@ NOME DO CLIENTE: ${contactName}
   }
 
   async callAI(provider, model, messages) {
+    if (typeof messages === 'string') {
+      messages = [{ role: 'user', content: messages }];
+    }
+    if (!Array.isArray(messages) || messages.length === 0) {
+      throw new Error('A chamada da IA recebeu messages em formato inválido; esperada uma lista de mensagens.');
+    }
+
     // Rotacao de chaves: se o provedor tem varias chaves, tenta uma a uma.
     // Assim uma chave invalida/expirada no inicio da lista NAO derruba a IA -
     // o app simplesmente usa a proxima que funciona (era o motivo de "adicionei
@@ -1067,7 +1077,7 @@ NOME DO CLIENTE: ${contactName}
 
     const choice = Array.isArray(data.choices) ? data.choices[0] : null;
     const content = typeof choice?.message?.content === 'string' ? choice.message.content : '';
-    if (!content) return '';
+    if (!content.trim()) throw new Error(`Resposta vazia do provedor (finish_reason=${choice?.finish_reason || 'desconhecido'})`);
     if (choice?.finish_reason === 'length') {
       const complete = this.finishTruncated(content);
       if (!complete) throw new Error('Resposta cortada pelo limite de tokens (sem frase completa)');
@@ -1187,7 +1197,7 @@ NOME DO CLIENTE: ${contactName}
 
     const choice = Array.isArray(data.choices) ? data.choices[0] : null;
     const content = typeof choice?.message?.content === 'string' ? choice.message.content : '';
-    if (!content) return '';
+    if (!content.trim()) throw new Error(`Resposta vazia do provedor (finish_reason=${choice?.finish_reason || 'desconhecido'})`);
     if (choice?.finish_reason === 'length') {
       const complete = this.finishTruncated(content);
       if (!complete) throw new Error('Resposta cortada pelo limite de tokens (sem frase completa)');

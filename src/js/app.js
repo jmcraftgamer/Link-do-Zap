@@ -71,6 +71,7 @@ function trackUsage(zapId, tokens, messageCount) {
 
   // Refresh panel charts if open
   if (currentPanelZapId && String(currentPanelZapId) === String(zapId)) {
+    panelActivityCache.delete(String(zapId));
     renderPanelCharts(zap);
   }
 }
@@ -126,7 +127,7 @@ const OPENROUTER_PRECONFIGURED = {
   name: 'OpenRouter',
   apiKey: BOOTSTRAP_KEYS.openrouter || '',
   models: [
-    { id: 'openrouter/free', name: 'OpenRouter Free Models Router (Roteador automtico)', free: true },
+    { id: 'openrouter/free', name: 'OpenRouter Free Models Router (Roteador automático)', free: true },
     { id: 'qwen/qwen3.8-27b:free', name: 'Qwen3.8 27B', free: true },
     { id: 'z-ai/glm-5.2:free', name: 'GLM 5.2', free: true },
     { id: 'google/gemma-4-31b-it:free', name: 'Gemma 4 31B IT', free: true },
@@ -217,6 +218,50 @@ let searchDdItems = [];
 let searchDdIndex = -1;
 let lastRenderedConversations = null;
 let lastRenderedConversationsZapId = null;
+const UI_LIST_BATCH_SIZE = 80;
+const TIME_FORMATTER = new Intl.DateTimeFormat('pt-BR', { hour: '2-digit', minute: '2-digit' });
+const SHORT_DATE_FORMATTER = new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+const BILLING_DATETIME_FORMATTER = new Intl.DateTimeFormat('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+const contactConversationsPending = new Map();
+const contactListRenderTokens = new WeakMap();
+const uiYieldChannel = typeof MessageChannel === 'function' ? new MessageChannel() : null;
+const uiYieldQueue = [];
+if (uiYieldChannel) {
+  uiYieldChannel.port1.onmessage = () => {
+    const callbacks = uiYieldQueue.splice(0);
+    for (const resolve of callbacks) resolve();
+  };
+}
+let panelContactsRenderId = 0;
+let conversationsRenderId = 0;
+let zapContactsModalRenderId = 0;
+let conversationSearchFrame = 0;
+let panelResizeFrame = 0;
+
+function yieldToUI() {
+  if (!uiYieldChannel) return new Promise((resolve) => setTimeout(resolve, 0));
+  return new Promise((resolve) => {
+    uiYieldQueue.push(resolve);
+    uiYieldChannel.port2.postMessage(null);
+  });
+}
+
+function fetchZapConversations(zapId) {
+  const id = String(zapId);
+  if (contactConversationsPending.has(id)) return contactConversationsPending.get(id);
+  const request = Promise.resolve().then(() => {
+    if (!window.electronAPI || typeof window.electronAPI.whatsappConversations !== 'function') {
+      throw new Error('API de conversas indisponível');
+    }
+    return window.electronAPI.whatsappConversations(id);
+  });
+  contactConversationsPending.set(id, request);
+  request.then(
+    () => contactConversationsPending.delete(id),
+    () => contactConversationsPending.delete(id)
+  );
+  return request;
+}
 const addZapBtn = document.getElementById('addZapBtn');
 const addZapModal = document.getElementById('addZapModal');
 const closeModalBtn = document.getElementById('closeModal');
@@ -243,7 +288,7 @@ function getZapStatusInfo(zap) {
     waiting_pairing: { label: 'Aguardando pareamento', className: 'connecting', online: false },
     pairing_accepted: { label: 'Sincronizando...', className: 'connecting', online: false },
     authenticated: { label: 'Autenticado', className: 'connecting', online: false },
-    auth_failure: { label: 'Erro de autenticacao', className: 'error', online: false },
+    auth_failure: { label: 'Erro de autenticação', className: 'error', online: false },
     disconnected: { label: 'Desconectado', className: 'offline', online: false }
   };
   return map[rs] || map.disconnected;
@@ -412,8 +457,8 @@ async function saveZaps(opts) {
     try {
       const res = await window.electronAPI.saveZaps(zapsData, opts);
       if (res === false) {
-        showConfigError('Nao foi possivel salvar os Zaps. O zaps.json NAO foi alterado. ' +
-          'Verifique espaco em disco/antivirus e tente de novo.');
+        showConfigError('Não foi possível salvar os Zaps. O zaps.json NÃO foi alterado. ' +
+          'Verifique o espaço em disco e o antivírus e tente novamente.');
         return false;
       }
       return true;
@@ -436,7 +481,7 @@ async function saveProviders() {
   try {
     const res = await window.electronAPI.saveProviders(providersData);
     if (res === false) {
-      showConfigError('Nao foi possivel salvar os provedores. O providers.json NAO foi alterado.');
+      showConfigError('Não foi possível salvar os provedores. O providers.json NÃO foi alterado.');
       return false;
     }
     return true;
@@ -504,9 +549,9 @@ function init() {
     }).catch((err) => {
       // NUNCA sobrescreve o arquivo quando a leitura falha: pode ser corrupcao.
       // O cache local continua na tela e o zaps.json fica intacto para recuperar.
-      showConfigError('Nao foi possivel ler o zaps.json: ' +
+      showConfigError('Não foi possível ler o zaps.json: ' +
         (err && err.message ? err.message : err) +
-        '. Seus Zaps foram preservados e o arquivo NAO sera sobrescrito.');
+        '. Seus Zaps foram preservados e o arquivo NÃO será sobrescrito.');
     });
     // O arquivo providers.json do processo principal e a fonte da verdade
     // (contem as chaves). Nunca sobrescrever com o cache do localStorage no
@@ -623,7 +668,7 @@ function deleteZap(id) {
 // Disconnect Zap
 // ============================================
 async function disconnectZap(id) {
-  if (!confirm('Tem certeza que deseja desconectar este Zap?')) return;
+  if (!confirm('Tem certeza de que deseja desconectar este Zap?')) return;
   
   if (window.electronAPI) {
     try {
@@ -662,8 +707,13 @@ function setupEventListeners() {
   // Redraw activity chart on resize (panel open)
   window.addEventListener('resize', () => {
     if (currentPanelZapId == null) return;
-    const zap = zapsData.find(z => String(z.id) === String(currentPanelZapId));
-    if (zap) renderPanelCharts(zap);
+    if (panelResizeFrame) cancelAnimationFrame(panelResizeFrame);
+    panelResizeFrame = requestAnimationFrame(() => {
+      panelResizeFrame = 0;
+      if (currentPanelZapId == null) return;
+      const zap = zapsData.find(z => String(z.id) === String(currentPanelZapId));
+      if (zap) renderPanelCharts(zap);
+    });
   });
 
   // Custom window drag - sends DELTA (fixed bug where absolute screenX was sent)
@@ -713,7 +763,13 @@ function setupEventListeners() {
       globalSearchQuery = value.toLowerCase();
       hideSearchDropdown();
       if (lastRenderedConversations != null) {
-        renderConversations(lastRenderedConversations, lastRenderedConversationsZapId);
+        if (conversationSearchFrame) cancelAnimationFrame(conversationSearchFrame);
+        conversationSearchFrame = requestAnimationFrame(() => {
+          conversationSearchFrame = 0;
+          if (getActivePageId() === 'conversas' && lastRenderedConversations != null) {
+            renderConversations(lastRenderedConversations, lastRenderedConversationsZapId);
+          }
+        });
       }
       return;
     }
@@ -851,6 +907,7 @@ function setupEventListeners() {
 // Navigation
 // ============================================
 function navigateTo(page) {
+  closeAllCselects();
   menuItems.forEach(item => {
     item.classList.remove('active');
     if (item.dataset.page === page) {
@@ -906,16 +963,16 @@ function navigateTo(page) {
 // Busca universal (topo)
 // ============================================
 const SEARCH_PLACEHOLDERS = {
-  'dashboard': 'Buscar no dashboard...',
-  'adicionar-whatsapp': 'Buscar Zaps, nmeros...',
+  'dashboard': 'Buscar no painel...',
+  'adicionar-whatsapp': 'Buscar Zaps, números...',
   'gerenciar-servidor': 'Buscar no terminal...',
-  'contatos': 'Buscar contatos, nmeros...',
+  'contatos': 'Buscar contatos, números...',
   'assinaturas': 'Buscar assinaturas, faturas...',
   'conversas': 'Buscar conversas...',
   'treinamento': 'Buscar Zaps e treinamentos...',
   'provedores': 'Buscar provedores...',
-  'relatorios': 'Buscar relatrios...',
-  'configuracoes': 'Buscar configuraes...',
+  'relatorios': 'Buscar relatórios...',
+  'configuracoes': 'Buscar configurações...',
   'mensagem-automatica': 'Buscar na conversa...',
   'ajuda': 'Buscar na ajuda...'
 };
@@ -1133,7 +1190,8 @@ function applyGlobalSearch(value) {
   hideSearchDropdown();
   pushRecentSearch(raw);
   preparePageForSearch();
-  refreshPageList();
+  if (getActivePageId() === 'contatos') filterContactsDOM();
+  else refreshPageList();
 }
 
 function clearGlobalSearch(resetInput) {
@@ -1141,7 +1199,8 @@ function clearGlobalSearch(resetInput) {
   if (resetInput && searchInput) searchInput.value = '';
   updateSearchClearBtn();
   hideSearchDropdown();
-  refreshPageList();
+  if (getActivePageId() === 'contatos') filterContactsDOM();
+  else refreshPageList();
 }
 
 function resetSearchForPage(page) {
@@ -1164,8 +1223,10 @@ const CSELECT_MAX_H = 232;
 
 function closeCselect(wrap) {
   wrap.classList.remove('open');
-  const list = wrap.querySelector('.cselect-list');
+  const list = wrap._cselectList || wrap.querySelector('.cselect-list');
+  if (!list) return;
   list.querySelectorAll('.cselect-option').forEach(o => o.classList.remove('highlighted'));
+  if (list.parentNode !== wrap) wrap.appendChild(list);
 }
 
 function closeAllCselects() {
@@ -1174,24 +1235,26 @@ function closeAllCselects() {
 
 function positionCselectList(wrap) {
   const field = wrap.querySelector('.cselect-field');
-  const list = wrap.querySelector('.cselect-list');
+  const list = wrap._cselectList || wrap.querySelector('.cselect-list');
+  if (!field || !list) return;
   list.style.display = 'block';
   const rect = field.getBoundingClientRect();
-  list.style.left = rect.left + 'px';
+  list.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - Math.max(rect.width, 240) - 8)) + 'px';
   list.style.width = Math.max(rect.width, 240) + 'px';
   const h = Math.min(list.offsetHeight, CSELECT_MAX_H);
   if (rect.bottom + h + 8 > window.innerHeight && rect.top - h - 8 > 0) {
     list.style.top = (rect.top - h - 4) + 'px';
   } else {
-    list.style.top = (rect.bottom + 4) + 'px';
+    list.style.top = Math.min(rect.bottom + 4, window.innerHeight - h - 8) + 'px';
   }
 }
 
 function syncCselect(select) {
   const wrap = select && select.closest ? select.closest('.cselect') : null;
   if (!wrap) return;
-  const list = wrap.querySelector('.cselect-list');
+  const list = wrap._cselectList || wrap.querySelector('.cselect-list');
   const valueEl = wrap.querySelector('.cselect-value');
+  if (!list || !valueEl) return;
   list.innerHTML = '';
   Array.from(select.options).forEach(opt => {
     const el = document.createElement('div');
@@ -1222,19 +1285,25 @@ function setupCustomSelects() {
     field.innerHTML = '<span class="cselect-value"></span>' + CSELECT_CHEVRON;
     const list = document.createElement('div');
     list.className = 'cselect-list';
+    wrap._cselectList = list;
     wrap.appendChild(field);
     wrap.appendChild(list);
 
     const pick = (opt) => {
-      select.value = opt.dataset.value;
-      select.dispatchEvent(new Event('change', { bubbles: true }));
-      closeCselect(wrap);
+      try {
+        select.value = opt.dataset.value;
+        syncCselect(select);
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+      } finally {
+        closeCselect(wrap);
+      }
     };
 
     const open = () => {
       closeAllCselects();
       syncCselect(select);
       wrap.classList.add('open');
+      if (list.parentNode !== document.body) document.body.appendChild(list);
       positionCselectList(wrap);
       const sel = list.querySelector('.cselect-option.selected');
       if (sel) sel.classList.add('highlighted');
@@ -1280,8 +1349,12 @@ function setupCustomSelects() {
 
 // Fecha qualquer dropdown aberto ao clicar fora ou ao fechar o modal
 document.addEventListener('click', (e) => {
-  if (e.target && typeof e.target.closest === 'function' && e.target.closest('.cselect')) return;
+  if (e.target && typeof e.target.closest === 'function' && (e.target.closest('.cselect') || e.target.closest('.cselect-list'))) return;
   closeAllCselects();
+});
+
+window.addEventListener('resize', () => {
+  document.querySelectorAll('.cselect.open').forEach(positionCselectList);
 });
 
 // Escape fecha primeiro o dropdown aberto (e nao o modal por baixo)
@@ -1340,7 +1413,7 @@ function updateModelSelect() {
   }
 
   modelGroup.style.display = 'block';
-  modelSelect.innerHTML = '<option value="auto">Automtico (Melhor para Pior)</option>';
+  modelSelect.innerHTML = '<option value="auto">Automático (da melhor para a pior)</option>';
 
   const allModels = [];
   checked.forEach(cb => {
@@ -1368,7 +1441,7 @@ function updateModelSelect() {
   allModels.forEach(model => {
     const opt = document.createElement('option');
     opt.value = `${model.providerId}|${model.id}`;
-    opt.textContent = `${model.name} (${model.provider})${model.free ? ' - Gratuito' : ''}`;
+    opt.textContent = `${model.name} (${model.provider})${model.free ? ' — Gratuito' : ''}`;
     modelSelect.appendChild(opt);
   });
 
@@ -1423,14 +1496,14 @@ function closeModalHandler() {
 function openLogModal(zapId, zapName) {
   const logModal = document.getElementById('logModal');
   const logContainer = document.getElementById('logContainer');
-  document.getElementById('logModalTitle').textContent = `Log - ${zapName}`;
+  document.getElementById('logModalTitle').textContent = `Log — ${zapName}`;
 
   logContainer.innerHTML = '';
   logContainer.dataset.zapId = zapId;
 
   const logs = zapLogs[zapId] || [];
   if (logs.length === 0) {
-    logContainer.innerHTML = '<p class="log-empty">Nenhuma atividade ainda. Envie uma mensagem para o nmero do Zap e veja o log aqui.</p>';
+    logContainer.innerHTML = '<p class="log-empty">Nenhuma atividade ainda. Envie uma mensagem para o número do Zap e veja o log aqui.</p>';
   } else {
     logs.forEach(entry => appendLogEntry(logContainer, entry));
     logContainer.scrollTop = logContainer.scrollHeight;
@@ -1612,6 +1685,11 @@ function normalizeBillingDetail(result, zap, now = new Date()) {
     if (payment && periodPattern.test(String(payment.period || ''))) paidMonths[payment.period] = true;
   }
   const extensions = Array.isArray(result.extensions) ? result.extensions : [];
+  const cancellations = Array.isArray(result.cancellations) ? result.cancellations : [];
+  const cancelledMonths = { ...(savedPlan.cancelledMonths || {}), ...(result.cancelledMonths || {}) };
+  for (const cancellation of cancellations) {
+    if (cancellation && periodPattern.test(String(cancellation.period || ''))) cancelledMonths[cancellation.period] = true;
+  }
   const amountCents = Math.round(monthlyAmount * 100);
   const sourceInvoices = Array.isArray(result.invoices) ? result.invoices : [];
   const periods = sourceInvoices.length
@@ -1628,7 +1706,9 @@ function normalizeBillingDetail(result, zap, now = new Date()) {
       ? new Date(parsedGrace)
       : new Date(dueAt.getTime() + graceDays * 24 * 60 * 60 * 1000);
     const paid = source.paid === true || paidMonths[period] === true || !!(paidMonths[period] && paidMonths[period].paidAt);
-    const status = paid ? 'paid' : now < dueAt ? 'pending' : now < graceEndsAt ? 'grace' : 'overdue';
+    const cancellation = cancellations.find((entry) => entry && entry.period === period) || (source.cancellation || null);
+    const cancelled = !paid && (source.cancelled === true || source.status === 'cancelled' || cancelledMonths[period] === true || !!cancellation);
+    const status = paid ? 'paid' : cancelled ? 'cancelled' : now < dueAt ? 'pending' : now < graceEndsAt ? 'grace' : 'overdue';
     return {
       ...source,
       id: source.id || `${zap ? zap.id : ''}:${period}`,
@@ -1644,7 +1724,10 @@ function normalizeBillingDetail(result, zap, now = new Date()) {
       currency: source.currency || currency,
       status,
       paid,
-      payable: !paid && now >= paymentOpensAt,
+      cancelled,
+      cancelledAt: cancelled ? (source.cancelledAt || (cancellation && cancellation.cancelledAt) || null) : null,
+      cancellation: cancelled ? cancellation : null,
+      payable: !paid && !cancelled && now >= paymentOpensAt,
       daysOverdue: status === 'overdue' ? Math.max(0, Math.floor((now.getTime() - graceEndsAt.getTime()) / (24 * 60 * 60 * 1000))) : 0,
       extensions: Array.isArray(source.extensions)
         ? source.extensions
@@ -1653,7 +1736,7 @@ function normalizeBillingDetail(result, zap, now = new Date()) {
   });
 
   if (result.status === 'overdue' && !invoices.some((invoice) => invoice.status === 'overdue')) {
-    const invoice = invoices.find((entry) => entry.period === currentPeriod && !entry.paid) || invoices.find((entry) => !entry.paid);
+    const invoice = invoices.find((entry) => entry.period === currentPeriod && !entry.paid && !entry.cancelled) || invoices.find((entry) => !entry.paid && !entry.cancelled);
     const graceEndsAt = Date.parse(result.graceEndsAt || '');
     if (invoice) {
       if (Number.isFinite(graceEndsAt)) invoice.graceEndsAt = new Date(graceEndsAt).toISOString();
@@ -1664,7 +1747,7 @@ function normalizeBillingDetail(result, zap, now = new Date()) {
   } else if (result.status === 'grace' && !invoices.some((invoice) => invoice.period <= currentPeriod && invoice.status === 'grace')) {
     const invoice = invoices.find((entry) => entry.period === currentPeriod);
     const graceEndsAt = Date.parse(result.graceEndsAt || '');
-    if (invoice && !invoice.paid && Number.isFinite(graceEndsAt) && now < graceEndsAt) {
+    if (invoice && !invoice.paid && !invoice.cancelled && Number.isFinite(graceEndsAt) && now < graceEndsAt) {
       invoice.graceEndsAt = new Date(graceEndsAt).toISOString();
       invoice.status = 'grace';
       invoice.payable = true;
@@ -1681,28 +1764,33 @@ function normalizeBillingDetail(result, zap, now = new Date()) {
       ? 'grace'
       : !currentInvoice || currentInvoice.status === 'pending'
         ? 'pending'
-        : 'paid';
-  const nextPending = invoices.find((invoice) => !invoice.paid) || null;
+        : currentInvoice.status === 'cancelled'
+          ? 'cancelled'
+          : 'paid';
+  const nextPending = invoices.find((invoice) => !invoice.paid && !invoice.cancelled) || null;
+  let nextDuePeriod = startMonth > currentPeriod ? startMonth : billingAddMonths(currentPeriod, 1);
+  while (paidMonths[nextDuePeriod] === true || cancelledMonths[nextDuePeriod] === true) nextDuePeriod = billingAddMonths(nextDuePeriod, 1);
   const remainingMs = oldestUnpaid ? Math.max(0, Date.parse(oldestUnpaid.graceEndsAt) - now.getTime()) : 0;
   return {
     ...result,
     status,
     active: status !== 'overdue',
-    reason: status === 'overdue' ? 'atrasado' : status === 'grace' ? 'carencia' : status === 'pending' ? 'no_vencimento' : 'pago',
+    reason: status === 'overdue' ? 'atrasado' : status === 'grace' ? 'carencia' : status === 'pending' ? 'no_vencimento' : status === 'cancelled' ? 'isento' : 'pago',
     enabled: true,
     todayKey: currentPeriod,
     currentPeriod,
     dueDay,
     dueDate: currentInvoice ? currentInvoice.dueDate : result.dueDate || null,
     graceDays,
-    graceEndsAt: oldestUnpaid ? oldestUnpaid.graceEndsAt : currentInvoice ? currentInvoice.graceEndsAt : null,
-    nextDueDate: nextPending ? nextPending.dueDate : result.nextDueDate || null,
+    graceEndsAt: oldestUnpaid ? oldestUnpaid.graceEndsAt : currentInvoice && currentInvoice.status !== 'cancelled' ? currentInvoice.graceEndsAt : nextPending ? nextPending.graceEndsAt : null,
+    nextDueDate: nextPending ? nextPending.dueDate : billingDateKey(billingPeriodDate(nextDuePeriod, dueDay)),
     daysRemaining: oldestUnpaid ? Math.ceil(remainingMs / (24 * 60 * 60 * 1000)) : null,
     hoursRemaining: oldestUnpaid ? Math.ceil(remainingMs / (60 * 60 * 1000)) : null,
     monthlyAmount,
     currency,
     startMonth,
     paidMonths,
+    cancelledMonths,
     invoices,
     dueMonths,
     overdueMonths,
@@ -1710,7 +1798,8 @@ function normalizeBillingDetail(result, zap, now = new Date()) {
     arrearsAmountCents: dueMonths.reduce((total, invoice) => total + invoice.amountCents, 0),
     oldestUnpaidPeriod: oldestUnpaid ? oldestUnpaid.period : null,
     payments,
-    extensions
+    extensions,
+    cancellations
   };
 }
 
@@ -1744,7 +1833,7 @@ function applyBillingDetailToPanel(zapId, billing) {
   const status = document.getElementById('panelSubscriptionStatus');
   if (!enabled || !billing) return;
   enabled.checked = billing.enabled === true;
-  if (label) label.textContent = enabled.checked ? 'Cobranca de assinatura ativada' : 'Cobranca de assinatura desativada';
+  if (label) label.textContent = enabled.checked ? 'Cobrança de assinatura ativada' : 'Cobrança de assinatura desativada';
   if (config) config.style.display = enabled.checked ? 'block' : 'none';
   const zap = zapsData.find((item) => String(item.id) === String(zapId));
   const defaults = getZapBillingDefaults(zap);
@@ -1752,7 +1841,7 @@ function applyBillingDetailToPanel(zapId, billing) {
   document.getElementById('panelBillingGraceDays').value = billing.graceDays == null ? defaults.graceDays : billing.graceDays;
   document.getElementById('panelBillingAmount').value = Number(billing.monthlyAmount == null ? defaults.monthlyAmount : billing.monthlyAmount).toFixed(2);
   if (status) {
-    const labels = { paid: 'Em dia', pending: 'A vencer', grace: 'Em carencia', overdue: 'Pagamento em atraso', own_use: 'Desativada' };
+    const labels = { paid: 'Em dia', pending: 'A vencer', grace: 'Em carência', overdue: 'Pagamento em atraso', cancelled: 'Mês isento', own_use: 'Desativada' };
     status.textContent = enabled.checked ? (labels[billing.status] || billing.status) : '';
     status.className = `panel-subscription-status billing-status-text-${billing.status || 'own_use'}`;
   }
@@ -1778,7 +1867,7 @@ async function refreshPanelBilling(zapId) {
 }
 
 async function savePanelBilling(zapId, enabled) {
-  if (!window.electronAPI || !window.electronAPI.billingSave) throw new Error('API de assinatura indisponivel');
+  if (!window.electronAPI || !window.electronAPI.billingSave) throw new Error('API de assinatura indisponível');
   const status = document.getElementById('panelSubscriptionStatus');
   const toggle = document.getElementById('panelSubscriptionEnabled');
   if (toggle) toggle.disabled = true;
@@ -1913,7 +2002,7 @@ function openZapPanel(zapId) {
         applyZapIcon(z);
         renderZaps(zapsData);
       } catch (e) {
-        alert('Nao foi possivel trocar o icone: ' + e.message);
+        alert('Não foi possível trocar o ícone: ' + e.message);
       }
     };
   }
@@ -1959,7 +2048,7 @@ function openZapPanel(zapId) {
   const whToggleUI = () => {
     whRow.style.display = whCb.checked ? 'flex' : 'none';
     whDays.style.display = whCb.checked ? 'flex' : 'none';
-    if (whLabel) whLabel.textContent = whCb.checked ? 'IA responde so no horario definido' : 'IA responde a qualquer hora';
+    if (whLabel) whLabel.textContent = whCb.checked ? 'A IA responde só no horário definido' : 'IA responde a qualquer hora';
   };
   whToggleUI();
   const readWorkHoursForm = () => ({
@@ -2072,10 +2161,9 @@ function openZapPanel(zapId) {
     if (!z) return;
 
     // Apply personality changes
-    z.personality = personalitySelect.value;
     z.area = areaInput.value.trim();
     if (z.personality === 'especialista' && !z.area) {
-      alert('Informe a rea de atuao do especialista.');
+      alert('Informe a área de atuação do especialista.');
       areaInput.focus();
       return;
     }
@@ -2159,7 +2247,7 @@ function openDeleteZapModal(zapId) {
   const status = document.getElementById('deleteZapStatus');
   if (!warning || !input || !confirmBtn || !cancelBtn || !closeBtn || !status) return;
 
-  warning.textContent = `"${nome}" sera apagado do app e do servidor. O WhatsApp sera desconectado e nao vai mais responder mensagens. Essa acao nao pode ser desfeita.`;
+  warning.textContent = `"${nome}" será apagado do aplicativo e do servidor. O WhatsApp será desconectado e não vai mais responder mensagens. Essa ação não pode ser desfeita.`;
   input.value = '';
   status.textContent = '';
   status.classList.remove('error');
@@ -2194,12 +2282,12 @@ function openDeleteZapModal(zapId) {
     confirmBtn.disabled = true;
     confirmBtn.textContent = 'Apagando...';
     status.classList.remove('error');
-    status.textContent = 'Apagando do app e do servidor...';
+    status.textContent = 'Apagando do aplicativo e do servidor...';
     try {
       const res = await deleteZapCompletely(id);
       status.textContent = res && res.synced
-        ? 'Zap apagado. O servidor nao vai mais responder por ele.'
-        : 'Zap apagado do app. A sincronizacao com o servidor esta pendente e sera tentada de novo.';
+        ? 'Zap apagado. O servidor não vai mais responder por ele.'
+        : 'Zap apagado do aplicativo. A sincronização com o servidor está pendente e será tentada novamente.';
       delete confirmBtn.dataset.busy;
       setTimeout(() => {
         modal.classList.remove('active');
@@ -2218,8 +2306,8 @@ function openDeleteZapModal(zapId) {
 async function deleteZapCompletely(zapId) {
   const id = String(zapId);
   const zap = zapsData.find((z) => String(z.id) === id);
-  if (!zap) throw new Error('Zap nao encontrado');
-  if (!window.electronAPI || !window.electronAPI.saveZaps) throw new Error('IPC saveZaps indisponivel');
+  if (!zap) throw new Error('Zap não encontrado');
+  if (!window.electronAPI || !window.electronAPI.saveZaps) throw new Error('IPC saveZaps indisponível');
 
   if (currentPanelZapId != null && String(currentPanelZapId) === id) closeZapPanel();
 
@@ -2231,7 +2319,7 @@ async function deleteZapCompletely(zapId) {
 
   // 1) persiste a remocao no zaps.json (processo principal)
   const saved = await window.electronAPI.saveZaps(zapsData, { allowEmpty: true });
-  if (saved === false) throw new Error('nao foi possivel gravar o zaps.json');
+  if (saved === false) throw new Error('não foi possível gravar o zaps.json');
 
   // 2) desconecta no app (se estiver conectado localmente)
   if (window.electronAPI.whatsappDisconnect) {
@@ -2286,6 +2374,8 @@ function closeZapPanel() {
   listView.style.display = 'block';
   panelView.style.display = 'none';
   currentPanelZapId = null;
+  clearTimeout(panelMidnightTimer);
+  panelMidnightTimer = null;
 }
 
 function updateToggleZapBtn(zap) {
@@ -2298,48 +2388,98 @@ function updateToggleZapBtn(zap) {
 }
 
 // ============================================
-// Panel Chart (Canvas) - Atividade da IA por hora
+// Panel Chart (Canvas) - Respostas da IA por hora
 // ============================================
-function renderPanelCharts(zap) {
-  const usageData = zap.usageHistory || [];
-  const totalMessages = zap.messageCount || 0;
+const panelActivityCache = new Map();
+const panelActivityPending = new Map();
+let panelMidnightTimer = null;
 
-  const valueEl = document.getElementById('usageValue');
-  if (valueEl) valueEl.textContent = totalMessages.toLocaleString('pt-BR');
-
-  drawActivityChart('usageChart', 'usageTooltip', usageData);
+function currentLocalDayKey(now) {
+  const date = now || new Date();
+  return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
 }
 
-function getHourlyActivity(data, numBuckets) {
-  const now = Math.floor(Date.now() / 1000);
-  const bucketSize = 3600;
-  const buckets = [];
+function buildDailyActivity(hourly) {
+  const values = Array.from({ length: 24 }, (_, hour) => Math.max(0, Number(hourly && hourly[hour]) || 0));
+  let cumulative = 0;
+  return values.map((value, hour) => {
+    cumulative += value;
+    return { hour, value, cumulative };
+  });
+}
 
-  for (let i = numBuckets - 1; i >= 0; i--) {
-    const end = now - i * bucketSize;
-    const start = end - bucketSize;
-    let before = 0;
-    let inside = 0;
+function formatActivityPeak(buckets) {
+  const max = Math.max(...buckets.map(bucket => bucket.value), 0);
+  if (!max) return 'Sem respostas hoje';
+  const hours = buckets.filter(bucket => bucket.value === max).map(bucket => bucket.hour);
+  const shown = hours.slice(0, 3).map(hour => String(hour).padStart(2, '0') + 'h').join(', ');
+  const extra = hours.length > 3 ? ' e mais ' + (hours.length - 3) : '';
+  return (hours.length > 1 ? 'Picos às ' : 'Pico às ') + shown + extra + ': ' + max + (max === 1 ? ' resposta' : ' respostas');
+}
 
-    (data || []).forEach(p => {
-      const y = p.y || 0;
-      if (p.x < start) {
-        if (y > before) before = y;
-      } else if (p.x < end) {
-        if (y > inside) inside = y;
-      }
-    });
+function schedulePanelActivityRefresh(zapId) {
+  clearTimeout(panelMidnightTimer);
+  panelMidnightTimer = null;
+  if (currentPanelZapId == null || String(currentPanelZapId) !== String(zapId)) return;
+  const now = new Date();
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
+  panelMidnightTimer = setTimeout(() => {
+    const zap = zapsData.find(item => String(item.id) === String(zapId));
+    if (zap && currentPanelZapId != null) renderPanelCharts(zap);
+  }, Math.max(1000, midnight - now.getTime() + 1000));
+}
 
-    buckets.push({ time: end, value: Math.max(0, inside - before) });
+async function renderPanelCharts(zap) {
+  const zapId = String(zap.id);
+  const applyActivity = (activity) => {
+    if (currentPanelZapId == null || String(currentPanelZapId) !== zapId) return;
+    const hourly = activity && Array.isArray(activity.hourly) ? activity.hourly : new Array(24).fill(0);
+    const buckets = buildDailyActivity(hourly);
+    const total = buckets.reduce((sum, bucket) => sum + bucket.value, 0);
+    const valueEl = document.getElementById('usageValue');
+    const peakEl = document.getElementById('usagePeak');
+    if (valueEl) valueEl.textContent = total.toLocaleString('pt-BR');
+    if (peakEl) peakEl.textContent = formatActivityPeak(buckets);
+    drawActivityChart('usageChart', 'usageTooltip', hourly);
+  };
+
+  const cached = panelActivityCache.get(zapId);
+  if (cached && cached.activity.day === currentLocalDayKey() && Date.now() - cached.fetchedAt < 5000) {
+    applyActivity(cached.activity);
+    schedulePanelActivityRefresh(zapId);
+    return;
   }
 
-  return buckets;
+  if (!window.electronAPI || typeof window.electronAPI.messageActivity !== 'function') {
+    applyActivity({ day: currentLocalDayKey(), hourly: new Array(24).fill(0) });
+    schedulePanelActivityRefresh(zapId);
+    return;
+  }
+
+  let pending = panelActivityPending.get(zapId);
+  if (!pending) {
+    pending = Promise.resolve(window.electronAPI.messageActivity(zapId)).catch(() => null);
+    panelActivityPending.set(zapId, pending);
+  }
+  try {
+    const activity = await pending;
+    if (activity && Array.isArray(activity.hourly)) {
+      panelActivityCache.set(zapId, { activity, fetchedAt: Date.now() });
+    }
+    applyActivity(activity || { day: currentLocalDayKey(), hourly: new Array(24).fill(0) });
+  } finally {
+    if (panelActivityPending.get(zapId) === pending) panelActivityPending.delete(zapId);
+    if (currentPanelZapId != null && String(currentPanelZapId) === zapId) schedulePanelActivityRefresh(zapId);
+  }
 }
 
-// Curva suave (Catmull-Rom -> Bezier) com clamp para nao passar dos limites
+// Curva suave (Catmull-Rom -> Bezier) sem ultrapassar a area do grafico
 function smoothLinePath(ctx, pts, minY, maxY) {
   if (!pts.length) return;
   const clampY = (y) => Math.min(Math.max(y, minY), maxY);
+  const minX = pts[0].x;
+  const maxX = pts[pts.length - 1].x;
+  const clampX = (x) => Math.min(Math.max(x, minX), maxX);
   ctx.moveTo(pts[0].x, clampY(pts[0].y));
   if (pts.length === 1) return;
   for (let i = 0; i < pts.length - 1; i++) {
@@ -2348,9 +2488,9 @@ function smoothLinePath(ctx, pts, minY, maxY) {
     const p2 = pts[i + 1];
     const p3 = pts[i + 2] || p2;
     ctx.bezierCurveTo(
-      p1.x + (p2.x - p0.x) / 6,
+      clampX(p1.x + (p2.x - p0.x) / 6),
       clampY(p1.y + (p2.y - p0.y) / 6),
-      p2.x - (p3.x - p1.x) / 6,
+      clampX(p2.x - (p3.x - p1.x) / 6),
       clampY(p2.y - (p3.y - p1.y) / 6),
       p2.x,
       clampY(p2.y)
@@ -2358,7 +2498,7 @@ function smoothLinePath(ctx, pts, minY, maxY) {
   }
 }
 
-function drawActivityChart(canvasId, tooltipId, data) {
+function drawActivityChart(canvasId, tooltipId, hourly) {
   const canvas = document.getElementById(canvasId);
   const tooltip = document.getElementById(tooltipId);
   if (!canvas) return;
@@ -2378,28 +2518,26 @@ function drawActivityChart(canvasId, tooltipId, data) {
   ctx.fillStyle = '#000000';
   ctx.fillRect(0, 0, w, h);
 
-  const pad = { l: 10, r: 10, t: 16, b: 22 };
+  const pad = { l: 10, r: 14, t: 16, b: 30 };
   const innerW = Math.max(1, w - pad.l - pad.r);
   const innerH = Math.max(1, h - pad.t - pad.b);
-
-  const buckets = getHourlyActivity(data, 12);
-  const hasData = buckets.some(b => b.value > 0);
-
   const baseY = pad.t + innerH;
+  const buckets = buildDailyActivity(hourly);
+  const hasData = buckets.some(bucket => bucket.value > 0);
+  const stepX = innerW / (buckets.length - 1);
+
+  ctx.fillStyle = '#777777';
+  ctx.font = '8px Inter, sans-serif';
+  ctx.textAlign = 'center';
+  buckets.forEach((bucket, index) => {
+    ctx.fillText(String(bucket.hour).padStart(2, '0') + ':00', pad.l + index * stepX, h - 9);
+  });
 
   if (!hasData) {
-    ctx.strokeStyle = '#3A3A3A';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(pad.l, baseY);
-    ctx.lineTo(w - pad.r, baseY);
-    ctx.stroke();
-
-    ctx.fillStyle = '#666666';
+    ctx.fillStyle = '#777777';
     ctx.font = '11px Inter, sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText('IA parada - nenhuma mensagem nas ultimas 12 horas', w / 2, pad.t + innerH / 2);
-
+    ctx.fillText('Nenhuma resposta da IA hoje', w / 2, pad.t + innerH / 2);
     if (tooltip) tooltip.style.display = 'none';
     canvas.style.cursor = 'default';
     canvas.onmousemove = null;
@@ -2407,62 +2545,60 @@ function drawActivityChart(canvasId, tooltipId, data) {
     return;
   }
 
-  const maxVal = Math.max(...buckets.map(b => b.value), 1);
-  const stepX = innerW / (buckets.length - 1);
-  const points = buckets.map((bucket, i) => ({
-    x: pad.l + i * stepX,
+  const maxVal = Math.max(...buckets.map(bucket => bucket.value), 1);
+  const points = buckets.map((bucket, index) => ({
+    x: pad.l + index * stepX,
     y: baseY - (bucket.value / maxVal) * innerH,
     bucket
   }));
 
-  // Linha suave e limpa: sem grade, sem pontos e sem brilho
+  const fill = ctx.createLinearGradient(0, pad.t, 0, baseY);
+  fill.addColorStop(0, 'rgba(255,255,255,0.20)');
+  fill.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.beginPath();
+  smoothLinePath(ctx, points, pad.t, baseY);
+  ctx.lineTo(points[points.length - 1].x, baseY);
+  ctx.lineTo(points[0].x, baseY);
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
+
   ctx.beginPath();
   smoothLinePath(ctx, points, pad.t, baseY);
   ctx.strokeStyle = '#FFFFFF';
-  ctx.lineWidth = 2.4;
+  ctx.lineWidth = 2.2;
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
   ctx.stroke();
 
-  // Hour labels
-  ctx.fillStyle = '#6B6B6B';
-  ctx.font = '9px Inter, sans-serif';
-  ctx.textAlign = 'center';
-  points.forEach((p, i) => {
-    if (i % 3 !== 0 && i !== points.length - 1) return;
-    const t = new Date(p.bucket.time * 1000);
-    ctx.fillText(t.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }), p.x, h - 7);
-  });
-
-  // Hover tooltip
-  canvas.style.cursor = 'default';
-  canvas.onmousemove = (e) => {
-    const cr = canvas.getBoundingClientRect();
-    const mx = e.clientX - cr.left;
+  canvas.style.cursor = 'crosshair';
+  canvas.onmousemove = (event) => {
+    const canvasRect = canvas.getBoundingClientRect();
+    const mouseX = event.clientX - canvasRect.left;
     let nearest = null;
     let best = Infinity;
-
-    points.forEach(p => {
-      const d = Math.abs(p.x - mx);
-      if (d < best) { best = d; nearest = p; }
+    points.forEach((point) => {
+      const distance = Math.abs(point.x - mouseX);
+      if (distance < best) { best = distance; nearest = point; }
     });
-
-    if (nearest && best <= stepX / 2 + 6 && tooltip) {
-      tooltip.style.display = 'block';
-      const t = new Date(nearest.bucket.time * 1000);
-      const label = t.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
-      tooltip.textContent = `${label} - ${nearest.bucket.value} msg`;
-      tooltip.style.left = (canvas.offsetLeft + Math.min(nearest.x + 10, w - 120)) + 'px';
-      tooltip.style.top = (canvas.offsetTop + Math.max(nearest.y - 34, 0)) + 'px';
-      canvas.style.cursor = 'pointer';
-    } else {
-      if (tooltip) tooltip.style.display = 'none';
+    if (!nearest || best > stepX / 2 + 6 || !tooltip) {
+      tooltip.style.display = 'none';
       canvas.style.cursor = 'default';
+      return;
     }
+    const hour = String(nearest.bucket.hour).padStart(2, '0') + ':00';
+    const replies = nearest.bucket.value + (nearest.bucket.value === 1 ? ' resposta' : ' respostas');
+    const accumulated = formatCount(nearest.bucket.cumulative, 'resposta acumulada', 'respostas acumuladas');
+    tooltip.textContent = hour + ' — ' + replies + ' — ' + accumulated;
+    tooltip.style.display = 'block';
+    const tooltipWidth = tooltip.offsetWidth || 150;
+    tooltip.style.left = (canvas.offsetLeft + Math.min(nearest.x + 10, w - tooltipWidth - 4)) + 'px';
+    tooltip.style.top = (canvas.offsetTop + Math.max(nearest.y - 36, 0)) + 'px';
+    canvas.style.cursor = 'crosshair';
   };
   canvas.onmouseleave = () => {
     if (tooltip) tooltip.style.display = 'none';
-    canvas.style.cursor = 'default';
+    canvas.style.cursor = 'crosshair';
   };
 }
 
@@ -2618,7 +2754,7 @@ function renderPanelModelConfig(zap) {
   const entries = getPanelModelEntries(zap);
 
   if (entries.length === 0) {
-    list.innerHTML = '<p class="panel-models-empty">Selecione pelo menos um provedor para ver os modelos disponveis.</p>';
+    list.innerHTML = '<p class="panel-models-empty">Selecione pelo menos um provedor para ver os modelos disponíveis.</p>';
     if (selectAll) {
       selectAll.checked = false;
       selectAll.disabled = true;
@@ -2660,7 +2796,7 @@ function renderPanelModelConfig(zap) {
       <input type="checkbox" data-key="${entry.key}" ${selected.has(entry.key) ? 'checked' : ''}>
       <div class="panel-model-info">
         <div class="panel-model-name-row">
-          <button type="button" class="panel-model-key-btn ${hasManyKeys ? '' : 'single'}" data-provider="${entry.provider.id}" title="${hasManyKeys ? 'Chave: ' + escapeHtml(keyLabel) + ' (clique para alternar)' : 'Uma unica chave configurada'}">
+          <button type="button" class="panel-model-key-btn ${hasManyKeys ? '' : 'single'}" data-provider="${entry.provider.id}" title="${hasManyKeys ? 'Chave: ' + escapeHtml(keyLabel) + ' (clique para alternar)' : 'Uma única chave configurada'}">
             <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>
             </svg>
@@ -2731,18 +2867,27 @@ function renderPanelModelConfig(zap) {
 // ============================================
 // Bloqueios podem estar salvos como JID (@c.us/@s.whatsapp.net/@lid) ou so
 // numero (agente). Compara pelos digitos para os dois formatos baterem.
+function phoneKeyVariants(value) {
+  const n = String(value == null ? '' : value).split('@')[0].split(':')[0].replace(/\D/g, '');
+  if (!n) return [];
+  const out = [n];
+  if (/^55\d{10,13}$/.test(n)) out.push(n.slice(2));
+  else if (/^\d{10,11}$/.test(n)) out.push('55' + n);
+  return out;
+}
+
 function contactKeyMatch(a, b) {
-  const variants = (v) => {
-    const n = String(v == null ? '' : v).split('@')[0].split(':')[0].replace(/\D/g, '');
-    if (!n) return [];
-    const out = [n];
-    if (/^55\d{10,13}$/.test(n)) out.push(n.slice(2));
-    else if (/^\d{10,11}$/.test(n)) out.push('55' + n);
-    return out;
-  };
-  const va = variants(a);
-  const vb = variants(b);
+  const va = phoneKeyVariants(a);
+  const vb = phoneKeyVariants(b);
   return va.some(x => vb.includes(x));
+}
+
+function buildBlockedContactIndex(zap) {
+  const index = new Set();
+  for (const blocked of (zap && zap.blockedContacts) || []) {
+    for (const key of phoneKeyVariants(blocked)) index.add(key);
+  }
+  return index;
 }
 
 function contactAliases(conv) {
@@ -2751,10 +2896,10 @@ function contactAliases(conv) {
     .map((v) => String(v == null ? '' : v).trim()).filter(Boolean))];
 }
 
-function contactIsBlocked(zap, conv) {
+function contactIsBlocked(zap, conv, blockedIndex) {
   const aliases = contactAliases(conv);
-  return ((zap && zap.blockedContacts) || [])
-    .some((blocked) => aliases.some((alias) => contactKeyMatch(blocked, alias)));
+  const index = blockedIndex || buildBlockedContactIndex(zap);
+  return aliases.some((alias) => phoneKeyVariants(alias).some((key) => index.has(key)));
 }
 
 function setContactAliasesBlocked(zap, aliases, blocked) {
@@ -2773,61 +2918,98 @@ function setContactBlocked(zap, conv, blocked) {
   setContactAliasesBlocked(zap, contactAliases(conv), blocked);
 }
 
+function setContactsBlocked(zap, conversations, blocked) {
+  if (!Array.isArray(zap.blockedContacts)) zap.blockedContacts = [];
+  const valid = (conversations || []).filter((conv) => conv && conv.contact && conv.contact.id);
+  if (!blocked) {
+    const aliases = new Set();
+    for (const conv of valid) {
+      for (const alias of contactAliases(conv)) {
+        for (const key of phoneKeyVariants(alias)) aliases.add(key);
+      }
+    }
+    zap.blockedContacts = zap.blockedContacts.filter((saved) => !phoneKeyVariants(saved).some((key) => aliases.has(key)));
+    return;
+  }
+  const existing = buildBlockedContactIndex(zap);
+  const additions = new Set();
+  for (const conv of valid) {
+    const aliases = contactAliases(conv);
+    const alreadyBlocked = aliases.some((alias) => phoneKeyVariants(alias).some((key) => existing.has(key)));
+    if (alreadyBlocked) continue;
+    for (const alias of aliases) {
+      additions.add(alias);
+      for (const key of phoneKeyVariants(alias)) existing.add(key);
+    }
+  }
+  zap.blockedContacts = [...zap.blockedContacts, ...additions];
+}
+
 async function loadPanelContacts(zapId) {
   const container = document.getElementById('panelContactsList');
+  if (!container) return;
+  const renderId = ++panelContactsRenderId;
+  const isStale = () => renderId !== panelContactsRenderId || String(currentPanelZapId) !== String(zapId) || !container.isConnected;
   container.innerHTML = '<div class="spinner" style="margin:16px auto;"></div>';
 
   if (!window.electronAPI) {
-    container.innerHTML = '<p style="font-size:12px;color:#999;">API nao disponivel.</p>';
+    container.innerHTML = '<p style="font-size:12px;color:#999;">API não disponível.</p>';
     return;
   }
 
   try {
-    const conversations = await window.electronAPI.whatsappConversations(zapId.toString());
+    const conversations = await fetchZapConversations(zapId);
+    if (isStale()) return;
     const zap = zapsData.find(z => String(z.id) === String(zapId));
+    const contacts = (conversations || []).filter((conv) => conv && conv.contact && conv.contact.id &&
+      !conv.contact.id.includes('@g.us') && !conv.contact.id.includes('@newsletter'));
 
-    if (!conversations || conversations.length === 0) {
+    if (contacts.length === 0) {
       container.innerHTML = '<p style="font-size:12px;color:#999;">Nenhum contato encontrado. Conecte o Zap e receba mensagens.</p>';
       return;
     }
 
+    let blockedIndex = buildBlockedContactIndex(zap);
     container.innerHTML = '';
-    conversations.forEach(conv => {
-      if (conv.contact && conv.contact.id && conv.contact.id.includes('@g.us')) return;
-      if (conv.contact && conv.contact.id && conv.contact.id.includes('@newsletter')) return;
+    container.onchange = (event) => {
+      const input = event.target;
+      if (!input || !input.matches || !input.matches('input[data-contact-index]')) return;
+      const conv = contacts[Number(input.dataset.contactIndex)];
+      const z = zapsData.find(x => String(x.id) === String(zapId));
+      if (!conv || !z) return;
+      setContactBlocked(z, conv, !input.checked);
+      blockedIndex = buildBlockedContactIndex(z);
+      const item = input.closest('.panel-contact-item');
+      const status = item && item.querySelector('.panel-contact-auth');
+      if (status) status.textContent = input.checked ? 'Autorizado' : 'Bloqueado';
+      saveZaps();
+    };
 
-      const isBlocked = contactIsBlocked(zap, conv);
-      const item = document.createElement('div');
-      item.className = 'panel-contact-item';
-      item.innerHTML = `
-        <input type="checkbox" data-contact="${escapeHtml(conv.contact.id)}" ${!isBlocked ? 'checked' : ''}>
-        <div class="panel-contact-avatar">
-          <svg viewBox="0 0 24 24" fill="none" stroke="#666" stroke-width="2">
-            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
-            <circle cx="12" cy="7" r="4"/>
-          </svg>
-        </div>
-        <div class="panel-contact-info">
-          <div class="panel-contact-name">${conv.contact.name || 'Sem nome'}</div>
-          <div class="panel-contact-number">${conv.contact.number}</div>
-        </div>
-        <div class="panel-contact-auth">${!isBlocked ? 'Autorizado' : 'Bloqueado'}</div>
-      `;
-      container.appendChild(item);
-
-      const cb = item.querySelector('input');
-      cb.addEventListener('change', () => {
-        const z = zapsData.find(x => String(x.id) === String(zapId));
-        if (!z) return;
-        if (!z.blockedContacts) z.blockedContacts = [];
-        setContactBlocked(z, conv, !cb.checked);
-        item.querySelector('.panel-contact-auth').textContent = cb.checked ? 'Autorizado' : 'Bloqueado';
-        saveZaps();
-      });
-    });
-
+    for (let start = 0; start < contacts.length; start += UI_LIST_BATCH_SIZE) {
+      if (isStale()) return;
+      let html = '';
+      const end = Math.min(start + UI_LIST_BATCH_SIZE, contacts.length);
+      for (let index = start; index < end; index++) {
+        const conv = contacts[index];
+        const isBlocked = contactIsBlocked(zap, conv, blockedIndex);
+        const name = escapeHtml(conv.contact.name || 'Sem nome');
+        const number = escapeHtml(conv.contact.number || '');
+        html += `
+          <div class="panel-contact-item">
+            <input type="checkbox" data-contact-index="${index}" ${!isBlocked ? 'checked' : ''}>
+            <div class="panel-contact-avatar"></div>
+            <div class="panel-contact-info">
+              <div class="panel-contact-name">${name}</div>
+              <div class="panel-contact-number">${number}</div>
+            </div>
+            <div class="panel-contact-auth">${!isBlocked ? 'Autorizado' : 'Bloqueado'}</div>
+          </div>`;
+      }
+      container.insertAdjacentHTML('beforeend', html);
+      await yieldToUI();
+    }
   } catch (err) {
-    container.innerHTML = `<p style="font-size:12px;color:#dc2626;">Erro: ${err.message}</p>`;
+    if (!isStale()) container.innerHTML = `<p style="font-size:12px;color:#dc2626;">Erro: ${escapeHtml(err.message)}</p>`;
   }
 }
 
@@ -2880,10 +3062,9 @@ function renderContactsPage() {
       if (!z) return;
       if (!z.blockedContacts) z.blockedContacts = [];
       try {
-        const conversations = await window.electronAPI.whatsappConversations(String(zap.id));
+        const conversations = await fetchZapConversations(zap.id);
         const contacts = (conversations || []).filter(c => c && c.contact && c.contact.id && !c.contact.id.includes('@g.us'));
-        contacts.forEach(c => setContactBlocked(z, c, true));
-        z.blockedContacts = [...new Set(z.blockedContacts)];
+        setContactsBlocked(z, contacts, true);
         saveZaps();
         alert('Todos os contatos do Zap "' + zap.name + '" foram desativados!');
         loadContactsForZap(z, item.querySelector('.contact-zap-contacts'));
@@ -2918,11 +3099,7 @@ function filterContactsDOM() {
 
     let rowMatch = false;
     item.querySelectorAll('.contact-row').forEach(row => {
-      const rn = row.querySelector('.contact-row-name');
-      const rp = row.querySelector('.contact-row-number');
-      const match = zapMatch
-        || searchMatches(rn ? rn.textContent : '', globalSearchQuery)
-        || searchMatches(rp ? rp.textContent : '', globalSearchQuery);
+      const match = zapMatch || searchMatches(row.dataset.search || '', globalSearchQuery);
       row.style.display = match ? '' : 'none';
       if (match) rowMatch = true;
     });
@@ -2934,15 +3111,19 @@ function filterContactsDOM() {
 
 async function loadContactsForZap(zap, container) {
   if (!container) return;
+  const renderId = (contactListRenderTokens.get(container) || 0) + 1;
+  contactListRenderTokens.set(container, renderId);
+  const isStale = () => renderId !== contactListRenderTokens.get(container) || !container.isConnected;
 
   if (!window.electronAPI) {
-    container.innerHTML = '<p class="empty-hint">API nao disponivel.</p>';
+    container.innerHTML = '<p class="empty-hint">API não disponível.</p>';
     filterContactsDOM();
     return;
   }
 
   try {
-    const conversations = await window.electronAPI.whatsappConversations(String(zap.id));
+    const conversations = await fetchZapConversations(zap.id);
+    if (isStale()) return;
     const contacts = (conversations || []).filter(c =>
       c && c.contact && c.contact.id &&
       !c.contact.id.includes('@g.us') &&
@@ -2954,44 +3135,56 @@ async function loadContactsForZap(zap, container) {
       return;
     }
 
+    let blockedIndex = buildBlockedContactIndex(zap);
     container.innerHTML = '';
-    contacts.forEach(conv => {
-      const isBlocked = contactIsBlocked(zap, conv);
-      const row = document.createElement('div');
-      row.className = 'contact-row';
-      row.innerHTML = `
-        <div class="contact-row-info">
-          <span class="contact-row-name">${escapeHtml(conv.contact.name || 'Sem nome')}</span>
-          <span class="contact-row-number">${escapeHtml(conv.contact.number || '')}</span>
-        </div>
-        <div class="contact-row-actions">
-          <button type="button" class="contact-chat-btn" title="Conversar">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
-            </svg>
-          </button>
-          <input type="checkbox" class="contact-ai-check" title="A IA tem acesso para responder" ${!isBlocked ? 'checked' : ''}>
-        </div>
-      `;
-      container.appendChild(row);
+    container.onclick = (event) => {
+      const button = event.target.closest && event.target.closest('.contact-chat-btn');
+      if (!button || !container.contains(button)) return;
+      const conv = contacts[Number(button.dataset.contactIndex)];
+      if (conv) openContactChat(zap.id, conv.contact.id);
+    };
+    container.onchange = (event) => {
+      const input = event.target;
+      if (!input || !input.matches || !input.matches('input[data-contact-index]')) return;
+      const conv = contacts[Number(input.dataset.contactIndex)];
+      const z = zapsData.find(x => String(x.id) === String(zap.id));
+      if (!conv || !z) return;
+      setContactBlocked(z, conv, !input.checked);
+      blockedIndex = buildBlockedContactIndex(z);
+      saveZaps();
+    };
 
-      row.querySelector('.contact-chat-btn').addEventListener('click', () => {
-        openContactChat(zap.id, conv.contact.id);
-      });
-
-      const cb = row.querySelector('.contact-ai-check');
-      cb.addEventListener('change', () => {
-        const z = zapsData.find(x => String(x.id) === String(zap.id));
-        if (!z) return;
-        if (!z.blockedContacts) z.blockedContacts = [];
-        setContactBlocked(z, conv, !cb.checked);
-        saveZaps();
-      });
-    });
+    for (let start = 0; start < contacts.length; start += UI_LIST_BATCH_SIZE) {
+      if (isStale()) return;
+      let html = '';
+      const end = Math.min(start + UI_LIST_BATCH_SIZE, contacts.length);
+      for (let index = start; index < end; index++) {
+        const conv = contacts[index];
+        const isBlocked = contactIsBlocked(zap, conv, blockedIndex);
+        const rawName = conv.contact.name || 'Sem nome';
+        const rawNumber = conv.contact.number || '';
+        const name = escapeHtml(rawName);
+        const number = escapeHtml(rawNumber);
+        const search = escapeHtml(`${rawName} ${rawNumber}`.toLowerCase());
+        html += `
+          <div class="contact-row" data-contact-index="${index}" data-search="${search}">
+            <div class="contact-row-info">
+              <span class="contact-row-name">${name}</span>
+              <span class="contact-row-number">${number}</span>
+            </div>
+            <div class="contact-row-actions">
+              <button type="button" class="contact-chat-btn" data-contact-index="${index}" title="Conversar"></button>
+              <input type="checkbox" class="contact-ai-check" data-contact-index="${index}" title="A IA tem acesso para responder" ${!isBlocked ? 'checked' : ''}>
+            </div>
+          </div>`;
+      }
+      container.insertAdjacentHTML('beforeend', html);
+      await yieldToUI();
+    }
   } catch (err) {
-    container.innerHTML = `<p class="empty-hint" style="color:#dc2626;">Erro: ${escapeHtml(err.message)}</p>`;
+    if (!isStale()) container.innerHTML = `<p class="empty-hint" style="color:#dc2626;">Erro: ${escapeHtml(err.message)}</p>`;
   } finally {
-    filterContactsDOM();
+    if (!isStale()) filterContactsDOM();
   }
 }
 
@@ -3001,8 +3194,9 @@ function billingStatusMeta(status) {
   const labels = {
     paid: ['Pago', 'paid'],
     pending: ['A vencer', 'pending'],
-    grace: ['Em carencia', 'grace'],
+    grace: ['Em carência', 'grace'],
     overdue: ['Em atraso', 'overdue'],
+    cancelled: ['Cancelado', 'cancelled'],
     own_use: ['Desativada', 'pending'],
     no_plan: ['Sem assinatura', 'pending']
   };
@@ -3015,9 +3209,7 @@ function formatBillingDate(value, withTime = false) {
   const raw = String(value);
   const date = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? new Date(`${raw}T12:00:00`) : new Date(raw);
   if (Number.isNaN(date.getTime())) return '--';
-  return date.toLocaleDateString('pt-BR', withTime
-    ? { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }
-    : { day: '2-digit', month: '2-digit', year: 'numeric' });
+  return (withTime ? BILLING_DATETIME_FORMATTER : SHORT_DATE_FORMATTER).format(date);
 }
 
 function formatBillingPeriod(period) {
@@ -3034,10 +3226,15 @@ function formatBillingMoney(amountCents, currency = 'BRL') {
   }
 }
 
+function formatCount(value, singular, plural) {
+  const count = Number(value) || 0;
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
 async function loadBillingOverview() {
   const request = ++billingRequestId;
   if (!window.electronAPI || !window.electronAPI.billingOverview) {
-    billingOverview = { error: 'API de assinaturas indisponivel.' };
+    billingOverview = { error: 'API de assinaturas indisponível.' };
     renderBillingPage();
     return;
   }
@@ -3075,19 +3272,26 @@ async function loadBillingOverview() {
   }
 }
 
+const BILLING_ACTION_ICONS = {
+  pay: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/></svg>',
+  extend: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><line x1="16" y1="3" x2="16" y2="7"/><line x1="8" y1="3" x2="8" y2="7"/><line x1="3" y1="11" x2="21" y2="11"/><path d="m9 16 2 2 4-4"/></svg>',
+  cancel: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 8 8 8M16 8l-8 8"/></svg>'
+};
+
 function billingInvoiceHtml(invoice, payments) {
   const status = billingStatusMeta(invoice.status);
   const payment = payments.find((item) => item.period === invoice.period) || null;
   const extensions = Array.isArray(invoice.extensions) ? invoice.extensions : [];
   const actions = [];
-  if (!invoice.paid && invoice.payable) {
-    actions.push(`<button type="button" class="btn btn-primary btn-sm billing-pay-btn" data-period="${escapeHtml(invoice.period)}">Pagar ${escapeHtml(formatBillingPeriod(invoice.period))}</button>`);
+  if (!invoice.paid && !invoice.cancelled && invoice.payable) {
+    const period = escapeHtml(formatBillingPeriod(invoice.period));
+    actions.push(`<button type="button" class="billing-invoice-action billing-pay-btn" data-period="${escapeHtml(invoice.period)}" title="Pagar fatura ${period}" aria-label="Pagar fatura ${period}">${BILLING_ACTION_ICONS.pay}</button>`);
+    actions.push(`<button type="button" class="billing-invoice-action billing-extend-btn" data-period="${escapeHtml(invoice.period)}" title="Prorrogar fatura ${period}" aria-label="Prorrogar fatura ${period}">${BILLING_ACTION_ICONS.extend}</button>`);
+    actions.push(`<button type="button" class="billing-invoice-action billing-cancel-btn" data-period="${escapeHtml(invoice.period)}" title="Cancelar pagamento de ${period}" aria-label="Cancelar pagamento de ${period}">${BILLING_ACTION_ICONS.cancel}</button>`);
   }
-  if (!invoice.paid) {
-    actions.push(`<button type="button" class="btn btn-outline btn-sm billing-extend-btn" data-period="${escapeHtml(invoice.period)}">Prorrogar</button>`);
-  }
+  const cancellationReason = invoice.cancellation && invoice.cancellation.reason;
   return `
-    <div class="billing-invoice ${invoice.paid ? 'is-paid' : ''}">
+    <div class="billing-invoice ${invoice.paid ? 'is-paid' : ''} ${invoice.cancelled ? 'is-cancelled' : ''}">
       <div class="billing-invoice-main">
         <div class="billing-invoice-top">
           <strong class="billing-invoice-period">${escapeHtml(formatBillingPeriod(invoice.period))}</strong>
@@ -3096,11 +3300,13 @@ function billingInvoiceHtml(invoice, payments) {
         <div class="billing-invoice-dates">
           <span>Vencimento: <strong>${escapeHtml(formatBillingDate(invoice.dueDate))}</strong></span>
           ${invoice.paid
-            ? `<span class="billing-paid-label">Pagamento Realizado em ${escapeHtml(formatBillingDate(payment && payment.paidAt, true))}</span>`
-            : `<span>Carencia ate: <strong>${escapeHtml(formatBillingDate(invoice.graceEndsAt))}</strong></span>`}
-          ${invoice.status === 'overdue' ? `<span class="billing-overdue-days">${Number(invoice.daysOverdue || 0)} dia(s) de atraso</span>` : ''}
+            ? `<span class="billing-paid-label">Pagamento realizado em ${escapeHtml(formatBillingDate(payment && payment.paidAt, true))}</span>`
+            : invoice.cancelled
+              ? `<span class="billing-cancelled-label">Pagamento cancelado em ${escapeHtml(formatBillingDate(invoice.cancelledAt, true))}${cancellationReason ? ` — ${escapeHtml(cancellationReason)}` : ''}</span>`
+              : `<span>Carência até: <strong>${escapeHtml(formatBillingDate(invoice.graceEndsAt))}</strong></span>`}
+          ${invoice.status === 'overdue' ? `<span class="billing-overdue-days">${formatCount(invoice.daysOverdue, 'dia', 'dias')} de atraso</span>` : ''}
         </div>
-        ${extensions.length ? `<div class="billing-invoice-extensions">${extensions.map((extension) => `<span>Prorrogado em ${escapeHtml(formatBillingDate(extension.createdAt, true))}: +${Number(extension.days)} dia(s), ate ${escapeHtml(formatBillingDate(extension.newGraceEndsAt))}${extension.reason ? ` — ${escapeHtml(extension.reason)}` : ''}</span>`).join('')}</div>` : ''}
+        ${extensions.length ? `<div class="billing-invoice-extensions">${extensions.map((extension) => `<span>Prorrogado em ${escapeHtml(formatBillingDate(extension.createdAt, true))}: +${formatCount(extension.days, 'dia', 'dias')}, até ${escapeHtml(formatBillingDate(extension.newGraceEndsAt))}${extension.reason ? ` — ${escapeHtml(extension.reason)}` : ''}</span>`).join('')}</div>` : ''}
       </div>
       <div class="billing-invoice-side">
         <strong class="billing-invoice-amount">${escapeHtml(formatBillingMoney(invoice.amountCents, invoice.currency))}</strong>
@@ -3117,7 +3323,7 @@ function billingCardHtml(item) {
   const status = billingStatusMeta(billing.status);
   const payments = Array.isArray(billing.payments) ? billing.payments : [];
   const invoices = Array.isArray(billing.invoices) ? billing.invoices.slice().sort((a, b) => String(a.period).localeCompare(String(b.period))) : [];
-  const dueText = billing.nextDueDate ? `Proximo vencimento: ${formatBillingDate(billing.nextDueDate)}` : 'Sem vencimento definido';
+  const dueText = billing.nextDueDate ? `Próximo vencimento: ${formatBillingDate(billing.nextDueDate)}` : 'Sem vencimento definido';
   return `
     <div class="billing-zap-item ${expanded ? '' : 'collapsed'}" data-billing-zap="${escapeHtml(id)}">
       <div class="billing-zap-card" role="button" tabindex="0" aria-expanded="${expanded}">
@@ -3129,7 +3335,7 @@ function billingCardHtml(item) {
           <div class="billing-zap-meta">${escapeHtml(dueText)}</div>
         </div>
         <div class="billing-zap-card-right">
-          <div class="billing-zap-amount">${escapeHtml(formatBillingMoney(billing.monthlyAmount * 100, billing.currency))}<span>/mes</span></div>
+          <div class="billing-zap-amount">${escapeHtml(formatBillingMoney(billing.monthlyAmount * 100, billing.currency))}<span>/mês</span></div>
           <span class="billing-zap-chevron">
             <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 15 12 9 18 15"/></svg>
           </span>
@@ -3138,12 +3344,12 @@ function billingCardHtml(item) {
       <div class="billing-zap-details">
         <form class="billing-plan-form" data-zap="${escapeHtml(id)}">
           <div class="billing-section-heading">
-            <h3>Configuracao da assinatura</h3>
+            <h3>Configuração da assinatura</h3>
             <button type="submit" class="btn btn-primary btn-sm">Salvar</button>
           </div>
           <div class="billing-plan-fields">
             <label>Dia de vencimento<input type="number" name="dueDay" min="1" max="31" value="${Number(billing.dueDay || 1)}" required></label>
-            <label>Carencia (dias)<input type="number" name="graceDays" min="0" max="365" value="${Number(billing.graceDays == null ? 3 : billing.graceDays)}" required></label>
+            <label>Carência (dias)<input type="number" name="graceDays" min="0" max="365" value="${Number(billing.graceDays == null ? 3 : billing.graceDays)}" required></label>
             <label>Valor mensal<input type="number" name="monthlyAmount" min="0" step="0.01" value="${Number(billing.monthlyAmount == null ? 349 : billing.monthlyAmount).toFixed(2)}" required></label>
           </div>
         </form>
@@ -3154,16 +3360,16 @@ function billingCardHtml(item) {
         </section>
 
         <section class="billing-detail-section">
-          <div class="billing-section-heading"><h3>Historico de pagamentos</h3></div>
+          <div class="billing-section-heading"><h3>Histórico de pagamentos</h3></div>
           <div class="billing-payment-history">
             ${payments.length ? payments.map((payment) => `
               <div class="billing-history-row">
                 <div class="billing-history-info">
-                  <strong>Pagamento Realizado</strong>
+                  <strong>Pagamento realizado</strong>
                   <span>${escapeHtml(formatBillingPeriod(payment.period))} — ${escapeHtml(formatBillingDate(payment.paidAt, true))}</span>
                   <span>${escapeHtml(formatBillingMoney(payment.amountCents, payment.currency))}${payment.note ? ` — ${escapeHtml(payment.note)}` : ''}</span>
                 </div>
-                ${payment.signature ? `<img class="billing-history-signature" src="${escapeHtml(payment.signature)}" alt="Assinatura do pagamento de ${escapeHtml(formatBillingPeriod(payment.period))}">` : '<span class="billing-empty-hint">Assinatura nao disponivel</span>'}
+                ${payment.signature ? `<img class="billing-history-signature" src="${escapeHtml(payment.signature)}" alt="Assinatura do pagamento de ${escapeHtml(formatBillingPeriod(payment.period))}">` : '<span class="billing-empty-hint">Assinatura não disponível</span>'}
               </div>
             `).join('') : '<p class="billing-empty-hint">Nenhum pagamento realizado.</p>'}
           </div>
@@ -3188,16 +3394,26 @@ function renderBillingPage() {
   }
   const subscriptions = Array.isArray(billingOverview.subscriptions) ? billingOverview.subscriptions : [];
   if (!subscriptions.length) {
-    container.innerHTML = '<div class="billing-empty-message"><strong>Nenhuma assinatura ativa</strong><p>Ative a assinatura no painel de um Zap para comecar a acompanhar os pagamentos.</p></div>';
+    container.innerHTML = '<div class="billing-empty-message"><strong>Nenhuma assinatura ativa</strong><p>Ative a assinatura no painel de um Zap para começar a acompanhar os pagamentos.</p></div>';
     return;
   }
-  container.innerHTML = subscriptions.map(billingCardHtml).join('');
+  let visibleSubscriptions = billingExpandedIds.size
+    ? subscriptions.filter((item) => billingExpandedIds.has(String(item.zap.id)))
+    : subscriptions;
+  if (!visibleSubscriptions.length) {
+    billingExpandedIds.clear();
+    visibleSubscriptions = subscriptions;
+  }
+  container.innerHTML = visibleSubscriptions.map(billingCardHtml).join('');
   container.querySelectorAll('.billing-zap-item').forEach((card) => {
     const id = card.dataset.billingZap;
     const header = card.querySelector('.billing-zap-card');
     const toggle = () => {
       if (billingExpandedIds.has(id)) billingExpandedIds.delete(id);
-      else billingExpandedIds.add(id);
+      else {
+        billingExpandedIds.clear();
+        billingExpandedIds.add(id);
+      }
       renderBillingPage();
     };
     header.addEventListener('click', toggle);
@@ -3220,7 +3436,7 @@ function renderBillingPage() {
           monthlyAmount: Number(form.elements.monthlyAmount.value)
         });
       } catch (error) {
-        alert('Nao foi possivel salvar a assinatura: ' + (error.message || String(error)));
+        alert('Não foi possível salvar a assinatura: ' + (error.message || String(error)));
         button.disabled = false;
       }
     };
@@ -3229,6 +3445,9 @@ function renderBillingPage() {
     });
     card.querySelectorAll('.billing-extend-btn').forEach((button) => {
       button.onclick = () => openBillingExtensionModal(id, button.dataset.period);
+    });
+    card.querySelectorAll('.billing-cancel-btn').forEach((button) => {
+      button.onclick = () => cancelMonthlyBillingPayment(id, button.dataset.period, button);
     });
   });
   filterBillingDOM();
@@ -3251,7 +3470,7 @@ function filterBillingDOM() {
 }
 
 async function saveBillingPlan(zapId, data) {
-  if (!window.electronAPI || !window.electronAPI.billingSave) throw new Error('API de assinatura indisponivel');
+  if (!window.electronAPI || !window.electronAPI.billingSave) throw new Error('API de assinatura indisponível');
   const result = await window.electronAPI.billingSave(String(zapId), data);
   if (!result || result.ok === false) throw new Error((result && result.error) || 'falha ao salvar assinatura');
   const zap = zapsData.find((item) => String(item.id) === String(zapId));
@@ -3269,6 +3488,27 @@ async function saveBillingPlan(zapId, data) {
   }
   renderBillingPage();
   return result;
+}
+
+async function cancelMonthlyBillingPayment(zapId, period, button) {
+  const item = findBillingItem(zapId);
+  const invoice = item && item.billing.invoices.find((entry) => entry.period === period);
+  if (!item || !invoice || invoice.paid || invoice.cancelled) return;
+  const periodLabel = formatBillingPeriod(period);
+  if (!window.confirm(`Cancelar o pagamento de ${periodLabel}? O mês será isento, não gerará atraso ou bloqueio e o sistema passará para o próximo mês.`)) return;
+  if (!window.electronAPI || !window.electronAPI.billingCancel) {
+    alert('API de cancelamento indisponível.');
+    return;
+  }
+  if (button) button.disabled = true;
+  try {
+    const result = await window.electronAPI.billingCancel(String(zapId), period, 'Cancelamento manual do pagamento mensal');
+    if (!result || result.ok === false) throw new Error((result && result.error) || 'falha ao cancelar pagamento');
+    await loadBillingOverview();
+  } catch (error) {
+    alert('Não foi possível cancelar o pagamento: ' + (error.message || String(error)));
+    if (button) button.disabled = false;
+  }
 }
 
 function findBillingItem(zapId) {
@@ -3352,12 +3592,12 @@ function openBillingPaymentModal(zapId, period) {
   const invoice = item && item.billing.invoices.find((entry) => entry.period === period);
   if (!item || !invoice) return;
   if (!invoice.payable || invoice.paid) {
-    alert(invoice && invoice.paid ? 'Esta fatura ja foi paga.' : 'O pagamento so pode ser confirmado a partir de 5 dias antes do vencimento.');
+    alert(invoice && invoice.paid ? 'Esta fatura já foi paga.' : 'O pagamento só pode ser confirmado a partir de 5 dias antes do vencimento.');
     return;
   }
   pendingBillingPayment = { zapId: String(zapId), period, invoice };
   document.getElementById('billingPaymentTitle').textContent = `Confirmar pagamento — ${item.zap.name}`;
-  document.getElementById('billingPaymentSubtitle').textContent = 'O registro sera permanente e incluira a assinatura desenhada.';
+  document.getElementById('billingPaymentSubtitle').textContent = 'O registro será permanente e incluirá a assinatura desenhada.';
   document.getElementById('billingPaymentPeriod').textContent = formatBillingPeriod(period);
   document.getElementById('billingPaymentDue').textContent = formatBillingDate(invoice.dueDate);
   document.getElementById('billingPaymentAmount').textContent = formatBillingMoney(invoice.amountCents, invoice.currency);
@@ -3426,7 +3666,7 @@ function updateBillingExtensionPreview() {
     return;
   }
   const next = new Date(Date.parse(pendingBillingExtension.invoice.graceEndsAt) + days * 24 * 60 * 60 * 1000);
-  preview.textContent = `Nova carencia: ${formatBillingDate(next.toISOString())} (${days} dia(s) adicional).`;
+  preview.textContent = `Nova carência: ${formatBillingDate(next.toISOString())} (${formatCount(days, 'dia adicional', 'dias adicionais')}).`;
 }
 
 function openBillingExtensionModal(zapId, period) {
@@ -3471,7 +3711,7 @@ async function confirmBillingExtension() {
   document.getElementById('confirmBillingExtension').disabled = true;
   document.getElementById('cancelBillingExtension').disabled = true;
   document.getElementById('closeBillingExtensionModal').disabled = true;
-  status.textContent = 'Salvando prorrogacao...';
+  status.textContent = 'Salvando prorrogação...';
   status.classList.remove('error');
   try {
     const result = await window.electronAPI.billingExtend(
@@ -3527,9 +3767,10 @@ async function openContactChat(zapId, contactId) {
 
   const selector = document.getElementById('zapSelector');
   if (selector) selector.value = String(zapId);
+  conversationZapId = String(zapId);
 
   try {
-    const conversations = await window.electronAPI.whatsappConversations(String(zapId));
+    const conversations = await fetchZapConversations(zapId);
     renderConversations(conversations, zapId);
     const conv = (conversations || []).find(c => c.contact && c.contact.id === contactId);
     if (conv) await openChat(zapId, conv);
@@ -3542,93 +3783,92 @@ async function openZapContactsModal(zapId, zapName) {
   const modal = document.getElementById('zapContactsModal');
   const listContainer = document.getElementById('zapContactsList');
   if (!modal || !listContainer) return;
+  const renderId = ++zapContactsModalRenderId;
+  const isStale = () => renderId !== zapContactsModalRenderId || !modal.classList.contains('active');
+  let modalContacts = [];
 
-  document.getElementById('zapContactsModalTitle').textContent = `Contatos - ${zapName}`;
-  
-  // Evento do cadeado (botão já existe no HTML)
+  document.getElementById('zapContactsModalTitle').textContent = `Contatos — ${zapName}`;
+
   const btnLock = document.getElementById('lockAllContactsBtn');
   if (btnLock) {
     btnLock.onclick = () => {
       const zap = zapsData.find(z => String(z.id) === String(zapId));
       if (!zap) return;
-      if (!zap.blockedContacts) zap.blockedContacts = [];
-      const checkboxes = listContainer.querySelectorAll('.contact-auth-checkbox');
+      const before = buildBlockedContactIndex(zap);
       let added = 0;
-      checkboxes.forEach(cb => {
-        const aliases = [cb.dataset.contact, cb.dataset.chat, cb.dataset.number];
-        const before = zap.blockedContacts.length;
-        setContactAliasesBlocked(zap, aliases, true);
-        if (zap.blockedContacts.length > before) {
-          cb.checked = false;
-          added++;
-        } else {
-          cb.checked = false;
+      for (const conv of modalContacts) {
+        if (contactIsBlocked(zap, conv, before)) continue;
+        added++;
+        for (const alias of contactAliases(conv)) {
+          for (const key of phoneKeyVariants(alias)) before.add(key);
         }
-      });
+      }
+      setContactsBlocked(zap, modalContacts, true);
+      listContainer.querySelectorAll('.contact-auth-checkbox').forEach(cb => { cb.checked = false; });
       saveZaps();
       alert('Todos os contatos foram desativados (' + added + ' desativados).');
     };
   }
-  
+
   modal.classList.add('active');
   listContainer.innerHTML = '<div class="spinner" style="margin: 20px auto;"></div>';
 
-  if (!window.electronAPI) {
-    listContainer.innerHTML = '<p class="error-text">API nao disponivel.</p>';
-    return;
-  }
-
   try {
-    const conversations = await window.electronAPI.whatsappConversations(zapId.toString());
+    const conversations = await fetchZapConversations(zapId);
+    if (isStale()) return;
     const zap = zapsData.find(z => String(z.id) === String(zapId));
+    modalContacts = (conversations || []).filter((conv) => conv && conv.contact && conv.contact.id &&
+      !conv.contact.id.includes('@g.us'));
 
-    if (!conversations || conversations.length === 0) {
+    if (modalContacts.length === 0) {
       listContainer.innerHTML = '<p style="text-align:center; padding: 20px; color:#666;">Nenhum contato encontrado para este Zap.</p>';
       return;
     }
 
+    let blockedIndex = buildBlockedContactIndex(zap);
+    const byContact = new Map();
+    for (const conv of modalContacts) byContact.set(String(conv.contact.id), conv);
     listContainer.innerHTML = '';
-    conversations.forEach(conv => {
-      // Ignore groups visually here
-      if (conv.contact && conv.contact.id && conv.contact.id.includes('@g.us')) return;
+    listContainer.onchange = (event) => {
+      const input = event.target;
+      if (!input || !input.matches || !input.matches('.contact-auth-checkbox')) return;
+      const currentZap = zapsData.find(z => String(z.id) === String(input.dataset.zap));
+      const conv = byContact.get(String(input.dataset.contact));
+      if (!currentZap || !conv) return;
+      setContactBlocked(currentZap, conv, !input.checked);
+      blockedIndex = buildBlockedContactIndex(currentZap);
+      saveZaps();
+    };
 
-      const isBlocked = contactIsBlocked(zap, conv);
-      
-      const item = document.createElement('div');
-      item.className = 'provider-item'; // reuse styles from providers
-      item.innerHTML = `
-        <div class="provider-item-icon">
-          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#666" stroke-width="2">
-            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/>
-            <circle cx="12" cy="7" r="4"/>
-          </svg>
-        </div>
-        <div class="provider-item-info">
-          <div class="provider-item-name">${conv.contact.name || conv.contact.number}</div>
-          <div class="provider-item-models">${conv.contact.number}</div>
-        </div>
-        <div class="provider-item-actions">
-          <label class="auto-reply-toggle">
-            <input type="checkbox" class="contact-auth-checkbox" data-zap="${zapId}" data-contact="${escapeHtml(conv.contact.id)}" data-chat="${escapeHtml(conv.chatId || '')}" data-number="${escapeHtml(conv.contact.number || '')}" ${!isBlocked ? 'checked' : ''}>
-            <span class="auto-reply-label">Autorizado</span>
-          </label>
-        </div>
-      `;
-      listContainer.appendChild(item);
-    });
-
-    listContainer.querySelectorAll('.contact-auth-checkbox').forEach(cb => {
-      cb.addEventListener('change', (e) => {
-        const currentZap = zapsData.find(z => String(z.id) === String(e.target.dataset.zap));
-        const conv = conversations.find(c => c.contact && String(c.contact.id) === String(e.target.dataset.contact));
-        if (!currentZap || !conv) return;
-        setContactBlocked(currentZap, conv, !e.target.checked);
-        saveZaps();
-      });
-    });
-
+    for (let start = 0; start < modalContacts.length; start += UI_LIST_BATCH_SIZE) {
+      if (isStale()) return;
+      let html = '';
+      const end = Math.min(start + UI_LIST_BATCH_SIZE, modalContacts.length);
+      for (let index = start; index < end; index++) {
+        const conv = modalContacts[index];
+        const isBlocked = contactIsBlocked(zap, conv, blockedIndex);
+        const name = escapeHtml(conv.contact.name || conv.contact.number || 'Sem nome');
+        const number = escapeHtml(conv.contact.number || '');
+        html += `
+          <div class="provider-item">
+            <div class="provider-item-icon"></div>
+            <div class="provider-item-info">
+              <div class="provider-item-name">${name}</div>
+              <div class="provider-item-models">${number}</div>
+            </div>
+            <div class="provider-item-actions">
+              <label class="auto-reply-toggle">
+                <input type="checkbox" class="contact-auth-checkbox" data-zap="${escapeHtml(zapId)}" data-contact="${escapeHtml(conv.contact.id)}" data-chat="${escapeHtml(conv.chatId || '')}" data-number="${number}" ${!isBlocked ? 'checked' : ''}>
+                <span class="auto-reply-label">Autorizado</span>
+              </label>
+            </div>
+          </div>`;
+      }
+      listContainer.insertAdjacentHTML('beforeend', html);
+      if (end < modalContacts.length) await yieldToUI();
+    }
   } catch (err) {
-    listContainer.innerHTML = `<p class="error-text">Erro ao buscar contatos: ${err.message}</p>`;
+    if (!isStale()) listContainer.innerHTML = `<p class="error-text">Erro ao buscar contatos: ${escapeHtml(err.message)}</p>`;
   }
 }
 
@@ -3639,7 +3879,7 @@ function clearForm() {
   document.getElementById('zapArea').value = '';
   document.getElementById('zapAreaGroup').style.display = 'none';
   document.getElementById('zapModelGroup').style.display = 'none';
-  document.getElementById('zapModel').innerHTML = '<option value="auto">Automtico (Melhor para Pior)</option>';
+  document.getElementById('zapModel').innerHTML = '<option value="auto">Automático (da melhor para a pior)</option>';
   document.querySelectorAll('.provider-checkbox:checked').forEach(cb => { cb.checked = false; });
   syncCselect(document.getElementById('zapPersonality'));
   syncCselect(document.getElementById('zapModel'));
@@ -3662,17 +3902,17 @@ function addNewZap() {
   }
 
   if (!phone) {
-    alert('Por favor, insira o nmero do WhatsApp.');
+    alert('Por favor, insira o número do WhatsApp.');
     return;
   }
   const digitsOnly = phone.replace(/\D/g, '');
   if (digitsOnly.length < 10 || digitsOnly.length > 15) {
-    alert('Nmero invlido. Use formato internacional: cdigo do pas + DDD + nmero (ex: 5511999999999) - 10 a 15 dgitos.');
+    alert('Número inválido. Use o formato internacional: código do país + DDD + número (exemplo: 5511999999999) — 10 a 15 dígitos.');
     return;
   }
 
   if (personality === 'especialista' && !area) {
-    alert('Por favor, informe a rea de atuao do especialista (ex: Psicologia, Dentista).');
+    alert('Por favor, informe a área de atuação do especialista (exemplo: Psicologia, Dentista).');
     return;
   }
 
@@ -3730,6 +3970,22 @@ let currentProviderDirty = false;
 let currentProviderModelEditId = null;
 let providerModelIdMap = new Map();
 let providerDeletedModelIds = new Set();
+const PROVIDER_MODEL_TEST_ICONS = {
+  idle: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/></svg>',
+  loading: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 9 9"/></svg>',
+  success: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>',
+  error: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>'
+};
+
+function setProviderModelTestState(button, state) {
+  button.classList.toggle('is-loading', state === 'loading');
+  button.classList.toggle('is-success', state === 'success');
+  button.classList.toggle('is-error', state === 'error');
+  button.innerHTML = PROVIDER_MODEL_TEST_ICONS[state] || PROVIDER_MODEL_TEST_ICONS.idle;
+  const labels = { idle: 'Testar modelo', loading: 'Testando modelo', success: 'Modelo respondeu', error: 'Falha no teste do modelo' };
+  button.title = labels[state] || labels.idle;
+  button.setAttribute('aria-label', button.title);
+}
 
 function initProviders() {
   const addProviderBtn = document.getElementById('addProviderBtn');
@@ -3784,7 +4040,7 @@ function renderProvidersList() {
   if (list.length === 0) {
     container.innerHTML = globalSearchQuery
       ? '<div class="provider-empty">Nenhum provedor encontrado para a busca.</div>'
-      : '<div class="provider-empty">Nenhum provedor adicionado. Clique em "Adicionar Provedor" para comear.</div>';
+      : '<div class="provider-empty">Nenhum provedor adicionado. Clique em "Adicionar Provedor" para começar.</div>';
     return;
   }
 
@@ -3803,7 +4059,7 @@ function renderProvidersList() {
       </div>
       <div class="provider-item-info">
         <div class="provider-item-name">${provider.name}</div>
-        <div class="provider-item-models">${provider.models.length} modelos disponveis</div>
+        <div class="provider-item-models">${provider.models.length} modelos disponíveis</div>
       </div>
       <div class="provider-item-actions">
         <button class="provider-card-edit" data-id="${provider.id}" title="Configurar">
@@ -3876,7 +4132,7 @@ function openProviderModal(providerId) {
 }
 
 function closeProviderModal() {
-  if (currentProviderDirty && !confirm('Descartar as alteracoes feitas neste provedor?')) return;
+  if (currentProviderDirty && !confirm('Descartar as alterações feitas neste provedor?')) return;
   document.getElementById('providerModal').classList.remove('active');
   currentProviderOriginal = null;
   currentProviderModels = [];
@@ -3908,7 +4164,7 @@ function validateProviderForm(data) {
     const url = new URL(data.baseUrl);
     if (!['http:', 'https:'].includes(url.protocol)) throw new Error();
   } catch (_) {
-    throw new Error('Informe uma URL valida usando http:// ou https://.');
+    throw new Error('Informe uma URL válida usando http:// ou https://.');
   }
   if (!data.models.length) throw new Error('Adicione ou busque pelo menos um modelo.');
 }
@@ -3933,9 +4189,9 @@ async function discoverProviderModels() {
     currentProviderModels = [...merged.values()];
     currentProviderDirty = true;
     renderModelsList();
-    setProviderModelsStatus(`${found.length} modelo(s) encontrado(s). Os ja cadastrados foram preservados.`, 'success');
+    setProviderModelsStatus(`${formatCount(found.length, 'modelo encontrado', 'modelos encontrados')}. Os já cadastrados foram preservados.`, 'success');
   } catch (error) {
-    setProviderModelsStatus(`Nao foi possivel buscar os modelos: ${error.message || error}`, 'error');
+    setProviderModelsStatus(`Não foi possível buscar os modelos: ${error.message || error}`, 'error');
   } finally {
     button.disabled = false;
   }
@@ -3946,7 +4202,7 @@ function renderModelsList() {
   if (!container) return;
   container.innerHTML = '';
   if (!currentProviderModels.length) {
-    container.innerHTML = '<div class="provider-empty">Nenhum modelo adicionado. Use o botao + ou busque na API.</div>';
+    container.innerHTML = '<div class="provider-empty">Nenhum modelo adicionado. Use o botão + ou busque na API.</div>';
     return;
   }
 
@@ -3971,21 +4227,62 @@ function renderModelsList() {
     edit.type = 'button';
     edit.className = 'prov-icon-btn';
     edit.title = 'Editar modelo';
-    edit.textContent = 'Editar';
+    edit.setAttribute('aria-label', 'Editar modelo');
+    edit.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4z"/></svg>';
     edit.addEventListener('click', () => startProviderModelEdit(model));
+    const test = document.createElement('button');
+    test.type = 'button';
+    test.className = 'prov-icon-btn';
+    setProviderModelTestState(test, 'idle');
+    test.addEventListener('click', () => testProviderModelDraft(test, model));
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'prov-icon-btn danger';
     remove.title = 'Apagar modelo';
-    remove.textContent = 'Apagar';
+    remove.setAttribute('aria-label', 'Apagar modelo');
+    remove.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>';
     remove.addEventListener('click', () => removeProviderModel(model));
     actions.appendChild(edit);
+    actions.appendChild(test);
     actions.appendChild(remove);
 
     row.appendChild(info);
     row.appendChild(actions);
     container.appendChild(row);
   });
+}
+
+async function testProviderModelDraft(button, model) {
+  const data = providerFormData();
+  if (!data.name || !data.baseUrl) {
+    setProviderModelsStatus('Preencha o nome e a URL antes de testar o modelo.', 'error');
+    return;
+  }
+  const original = currentProviderOriginal;
+  const draftProvider = {
+    ...data,
+    id: original ? original.id : 'rascunho',
+    apiKey: data.apiKey || (original && original.apiKey) || (original && original.apiKeys && original.apiKeys[0]) || ''
+  };
+  button.disabled = true;
+  setProviderModelTestState(button, 'loading');
+  setProviderModelsStatus(`Testando ${model.name || model.id}...`, 'loading');
+  try {
+    const response = await window.electronAPI.testProviderModel({
+      providerId: draftProvider.id,
+      modelId: model.id,
+      provider: draftProvider,
+      model
+    });
+    if (!response || !String(response.text || '').trim()) throw new Error('O modelo não retornou uma resposta.');
+    setProviderModelTestState(button, 'success');
+    setProviderModelsStatus(`${model.name || model.id} respondeu com sucesso.`, 'success');
+  } catch (error) {
+    setProviderModelTestState(button, 'error');
+    setProviderModelsStatus(`Falha ao testar ${model.name || model.id}: ${error.message || error}`, 'error');
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function startProviderModelEdit(model) {
@@ -4015,7 +4312,7 @@ function saveProviderModel() {
   }
   const duplicate = currentProviderModels.some((model) => model.id === id && model.id !== currentProviderModelEditId);
   if (duplicate) {
-    setProviderModelsStatus('Ja existe um modelo com este ID.', 'error');
+    setProviderModelsStatus('Já existe um modelo com este ID.', 'error');
     return;
   }
   if (currentProviderModelEditId) {
@@ -4087,7 +4384,7 @@ async function saveProviderConfigHandler() {
     validateProviderForm(data);
     const id = currentProviderOriginal ? currentProviderOriginal.id : `prov-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const saved = await window.electronAPI.saveProvider(id, data);
-    if (!saved || !saved.id) throw new Error('O servidor nao confirmou a gravacao do provedor.');
+    if (!saved || !saved.id) throw new Error('O servidor não confirmou a gravação do provedor.');
     const original = currentProviderOriginal;
     const index = providersData.findIndex((provider) => String(provider.id) === id);
     if (index >= 0) providersData[index] = saved;
@@ -4101,7 +4398,7 @@ async function saveProviderConfigHandler() {
     currentProviderDirty = false;
     closeProviderModal();
   } catch (error) {
-    setProviderModelsStatus(`Nao foi possivel salvar: ${error.message || error}`, 'error');
+    setProviderModelsStatus(`Não foi possível salvar: ${error.message || error}`, 'error');
   } finally {
     button.disabled = false;
   }
@@ -4110,10 +4407,10 @@ async function saveProviderConfigHandler() {
 async function deleteProvider(providerId) {
   const provider = providersData.find((item) => String(item.id) === String(providerId));
   if (!provider) return;
-  if (!confirm(`Excluir "${provider.name}"? Os Zaps que usam este provedor serao atualizados.`)) return;
+  if (!confirm(`Excluir "${provider.name}"? Os Zaps que usam este provedor serão atualizados.`)) return;
   try {
     const ok = await window.electronAPI.deleteProvider(providerId);
-    if (!ok) throw new Error('O servidor nao confirmou a exclusao.');
+    if (!ok) throw new Error('O servidor não confirmou a exclusão.');
     providersData = providersData.filter((item) => String(item.id) !== String(providerId));
     let changed = false;
     zapsData.forEach((zap) => {
@@ -4137,7 +4434,7 @@ async function deleteProvider(providerId) {
     cacheProvidersLocal();
     renderProvidersList();
   } catch (error) {
-    alert(`Nao foi possivel excluir o provedor: ${error.message || error}`);
+    alert(`Não foi possível excluir o provedor: ${error.message || error}`);
   }
 }
 
@@ -4243,7 +4540,7 @@ function openProviderConfig(providerId) {
 
 function closeProviderConfig() {
   if (provDirty && providerSnapshot) {
-    if (!confirm('Descartar as alteraes feitas neste provedor?')) return;
+    if (!confirm('Descartar as alterações feitas neste provedor?')) return;
     const idx = providersData.findIndex(p => p.id === providerSnapshot.id);
     if (idx >= 0) providersData[idx] = providerSnapshot;
   }
@@ -4521,7 +4818,7 @@ function renderProvModelsList() {
   if (count) count.textContent = models.length ? `${models.length} modelos` : '';
 
   if (models.length === 0) {
-    container.innerHTML = '<div class="prov-empty">Nenhum modelo disponvel.</div>';
+    container.innerHTML = '<div class="prov-empty">Nenhum modelo disponível.</div>';
     return;
   }
 
@@ -4720,7 +5017,9 @@ async function sendTestMessage() {
   try {
     const response = await window.electronAPI.testProviderModel({
       providerId: currentTestProvider.id,
-      modelId: currentTestModel.id
+      modelId: currentTestModel.id,
+      provider: currentTestProvider,
+      model: currentTestModel
     });
     updateChatMessage(loadingId, 'assistant', response.text || 'Sem resposta');
   } catch (error) {
@@ -5029,11 +5328,11 @@ function autoGeneratePairingCode(zapId, zapPhone) {
     elapsed += 5;
     if (!progress || progress.style.display === 'none') return;
     if (elapsed < 30) {
-      if (progressText) progressText.textContent = `Iniciando WhatsApp Web... (${elapsed}s)`;
+      if (progressText) progressText.textContent = `Iniciando WhatsApp Web... (${elapsed} ${elapsed === 1 ? 'segundo' : 'segundos'})`;
     } else if (elapsed < 60) {
-      if (progressText) progressText.textContent = `Gerando código de pareamento... (${elapsed}s)`;
+      if (progressText) progressText.textContent = `Gerando código de pareamento... (${elapsed} ${elapsed === 1 ? 'segundo' : 'segundos'})`;
     } else {
-      if (progressText) progressText.textContent = `Ainda processando... (${elapsed}s) - pode demorar um pouco mais`;
+      if (progressText) progressText.textContent = `Ainda processando... (${elapsed} ${elapsed === 1 ? 'segundo' : 'segundos'}) — pode demorar um pouco mais`;
     }
     pairingPollTimer = setTimeout(tick, 5000);
   };
@@ -5299,12 +5598,16 @@ async function loadConversations(zapId) {
   const container = document.getElementById('conversationsList');
   if (!container) return;
 
+  const requestId = ++conversationsRenderId;
+  container._conversationsRenderComplete = false;
   container.innerHTML = '<div class="conversations-empty"><p>Carregando conversas...</p></div>';
 
   try {
-    const conversations = await window.electronAPI.whatsappConversations(zapId.toString());
+    const conversations = await fetchZapConversations(zapId);
+    if (requestId !== conversationsRenderId || String(conversationZapId) !== String(zapId)) return;
     renderConversations(conversations, zapId);
   } catch (error) {
+    if (requestId !== conversationsRenderId) return;
     container.innerHTML = '<div class="conversations-empty"><p>Erro ao carregar conversas</p></div>';
   }
 }
@@ -5331,80 +5634,121 @@ function contactInitials(contact) {
   return name.slice(0, 2);
 }
 
-function renderConversations(conversations, zapId) {
+async function renderConversations(conversations, zapId) {
   const container = document.getElementById('conversationsList');
   if (!container) return;
 
   lastRenderedConversations = conversations || [];
   lastRenderedConversationsZapId = zapId;
 
+  if (container._conversationSource === conversations && container._conversationsRenderComplete &&
+      String(container.dataset.zapId || '') === String(zapId)) {
+    filterConversationsDOM(container);
+    return;
+  }
+
+  const renderId = ++conversationsRenderId;
+  const isStale = () => renderId !== conversationsRenderId;
+  container._conversationSource = conversations;
+  container._conversationsRenderComplete = false;
+  container.dataset.zapId = String(zapId);
+
   if (!conversations || conversations.length === 0) {
+    container._conversationByChat = new Map();
+    container._conversationRows = [];
+    container._conversationFilterEmpty = null;
     container.innerHTML = '<div class="conversations-empty"><p>Nenhuma conversa ainda</p></div>';
+    container._conversationsRenderComplete = true;
     return;
   }
 
-  const query = globalSearchQuery;
-  const list = conversations.filter(conv => {
-      if (!query) return true;
-      const last = conv.lastMessage ? (conv.lastMessage.body || '') : '';
-      return searchMatches(conv.contact ? conv.contact.name : '', query)
-        || searchMatches(conv.contact ? conv.contact.number : '', query)
-        || searchMatches(last, query);
-    })
-    .sort((a, b) => {
-      const ta = a.lastMessage ? (a.lastMessage.timestamp || 0) : 0;
-      const tb = b.lastMessage ? (b.lastMessage.timestamp || 0) : 0;
-      return tb - ta;
-    });
-
-  if (list.length === 0) {
-    container.innerHTML = '<div class="conversations-empty"><p>Nenhuma conversa encontrada para a busca</p></div>';
-    return;
-  }
-
-  container.innerHTML = '';
-  list.forEach(conv => {
-    const item = document.createElement('div');
-    item.className = 'conversation-item';
-    item.dataset.chatId = conv.chatId;
-
-    const lastMsg = conv.lastMessage;
-    let lastMsgText = conversationPreviewText(lastMsg);
-    if (lastMsg && lastMsg.fromMe) {
-      lastMsgText = (lastMsg.isReply || lastMsg.origin === 'ai' ? 'IA: ' : 'Você: ') + lastMsgText;
-    }
-    const lastMsgTime = lastMsg ? formatTime(lastMsg.timestamp) : '';
-    const unread = conversationUnread.get(conv.chatId) || 0;
-
-    item.innerHTML = `
-      <div class="conversation-avatar">${escapeHtml(contactInitials(conv.contact))}</div>
-      <div class="conversation-info">
-        <div class="conversation-name">${escapeHtml(contactDisplayName(conv.contact))}</div>
-        <div class="conversation-last-msg">${escapeHtml(lastMsgText)}</div>
-      </div>
-      <div class="conversation-meta">
-        <div class="conversation-time">${escapeHtml(lastMsgTime)}</div>
-        ${unread > 0 ? `<div class="conversation-badge">${unread > 99 ? '99+' : unread}</div>` : ''}
-      </div>
-    `;
-
-    item.addEventListener('click', () => openChat(zapId, conv));
-    container.appendChild(item);
+  const list = [...conversations].sort((a, b) => {
+    const ta = a.lastMessage ? (a.lastMessage.timestamp || 0) : 0;
+    const tb = b.lastMessage ? (b.lastMessage.timestamp || 0) : 0;
+    return tb - ta;
   });
+  const byChat = new Map();
+  for (const conv of list) byChat.set(conv.chatId, conv);
+  container._conversationByChat = byChat;
+  container.innerHTML = '';
+  container.onclick = (event) => {
+    const item = event.target.closest && event.target.closest('.conversation-item');
+    if (!item || !container.contains(item)) return;
+    const conv = byChat.get(item.dataset.chatId);
+    if (conv) openChat(zapId, conv);
+  };
 
-  if (selectedConversation) {
-    container.querySelectorAll('.conversation-item').forEach(el => {
-      if (el.dataset.chatId === selectedConversation.chatId) el.classList.add('active');
-    });
+  const timeCache = new Map();
+  for (let start = 0; start < list.length; start += UI_LIST_BATCH_SIZE) {
+    if (isStale()) return;
+    let html = '';
+    const end = Math.min(start + UI_LIST_BATCH_SIZE, list.length);
+    for (let index = start; index < end; index++) {
+      const conv = list[index];
+      const lastMsg = conv.lastMessage;
+      let lastMsgText = conversationPreviewText(lastMsg);
+      if (lastMsg && lastMsg.fromMe) {
+        lastMsgText = (lastMsg.isReply || lastMsg.origin === 'ai' ? 'IA: ' : 'Você: ') + lastMsgText;
+      }
+      const timestamp = lastMsg ? lastMsg.timestamp : 0;
+      if (!timeCache.has(timestamp)) timeCache.set(timestamp, formatTime(timestamp));
+      const lastMsgTime = timestamp ? timeCache.get(timestamp) : '';
+      const unread = conversationUnread.get(conv.chatId) || 0;
+      const name = contactDisplayName(conv.contact);
+      const number = String(conv.contact ? conv.contact.number || '' : '');
+      const search = escapeHtml(`${name} ${number} ${lastMsg && lastMsg.body || ''}`.toLowerCase());
+      const active = selectedConversation && String(selectedConversation.chatId) === String(conv.chatId);
+      html += `
+        <div class="conversation-item${active ? ' active' : ''}" data-chat-id="${escapeHtml(conv.chatId)}" data-search="${search}">
+          <div class="conversation-avatar">${escapeHtml(contactInitials(conv.contact))}</div>
+          <div class="conversation-info">
+            <div class="conversation-name">${escapeHtml(name)}</div>
+            <div class="conversation-last-msg">${escapeHtml(lastMsgText)}</div>
+          </div>
+          <div class="conversation-meta">
+            <div class="conversation-time">${escapeHtml(lastMsgTime)}</div>
+            ${unread > 0 ? `<div class="conversation-badge">${unread > 99 ? '99+' : unread}</div>` : ''}
+          </div>
+        </div>`;
+    }
+    container.insertAdjacentHTML('beforeend', html);
+    if (end < list.length) await yieldToUI();
+  }
+
+  container.insertAdjacentHTML('beforeend', '<div class="conversations-empty conversations-filter-empty" style="display:none;"><p>Nenhuma conversa encontrada para a busca</p></div>');
+  container._conversationRows = Array.from(container.querySelectorAll('.conversation-item'));
+  container._conversationFilterEmpty = container.querySelector('.conversations-filter-empty');
+  container._conversationsRenderComplete = true;
+  filterConversationsDOM(container);
+}
+
+function filterConversationsDOM(container) {
+  if (!container || !container._conversationRows) return;
+  const query = globalSearchQuery;
+  let visible = 0;
+  for (const row of container._conversationRows) {
+    const match = !query || (row.dataset.search || '').includes(query);
+    const wasVisible = row.style.display !== 'none';
+    if (match !== wasVisible) row.style.display = match ? '' : 'none';
+    if (match) visible++;
+  }
+  if (container._conversationFilterEmpty) {
+    container._conversationFilterEmpty.style.display = visible ? 'none' : '';
   }
 }
 
 function clearConversations() {
+  conversationsRenderId++;
   lastRenderedConversations = null;
   lastRenderedConversationsZapId = null;
   conversationUnread.clear();
   const container = document.getElementById('conversationsList');
   if (container) {
+    container._conversationSource = null;
+    container._conversationRows = null;
+    container._conversationByChat = null;
+    container._conversationFilterEmpty = null;
+    container._conversationsRenderComplete = false;
     container.innerHTML = '<div class="conversations-empty"><p>Selecione um Zap para ver as conversas</p></div>';
   }
   clearChat();
@@ -5606,7 +5950,7 @@ function fetchChatMediaUrl(msg) {
       { type: msg.type || '', mimetype: msg.mimetype || '', fromMe: !!msg.fromMe }
     );
     if (!res || !res.success || !res.data) {
-      throw new Error((res && res.error) || 'Nao foi possivel carregar esta midia.');
+      throw new Error((res && res.error) || 'Não foi possível carregar esta mídia.');
     }
     const bytes = base64ToBytes(res.data);
     const mime = normalizeChatMediaMime(res.mimetype || msg.mimetype, msg.type || res.type, bytes);
@@ -6107,7 +6451,8 @@ function handleIncomingMessage(data) {
 function formatTime(timestamp) {
   if (!timestamp) return '';
   const date = new Date(timestamp * 1000);
-  return date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  if (Number.isNaN(date.getTime())) return '';
+  return TIME_FORMATTER.format(date);
 }
 
 // ============================================
@@ -6123,7 +6468,9 @@ function escapeHtml(str) {
 
 function formatDateShort(ts) {
   if (!ts) return '';
-  return new Date(ts).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+  const date = new Date(ts);
+  if (Number.isNaN(date.getTime())) return '';
+  return SHORT_DATE_FORMATTER.format(date);
 }
 
 function fileToBase64(file) {
@@ -6196,7 +6543,7 @@ function renderTrainingZapsList() {
         <div class="training-zap-name-row">
           <span class="training-zap-name">${escapeHtml(zap.name)}</span>
           <span class="training-zap-phone">${escapeHtml(zap.phone)}</span>
-          <button type="button" class="training-zap-copy" title="Copiar nmero">
+          <button type="button" class="training-zap-copy" title="Copiar número">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
               <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
@@ -6237,7 +6584,7 @@ function openTrainingEditor(zapId) {
   if (zapsView) zapsView.style.display = 'none';
   if (editorView) editorView.style.display = 'block';
   const title = document.getElementById('trainingEditorTitle');
-  if (title) title.textContent = zap ? `Treinamentos - ${zap.name}` : 'Treinamentos';
+  if (title) title.textContent = zap ? `Treinamentos — ${zap.name}` : 'Treinamentos';
   renderTrainingsList();
 }
 
@@ -6393,7 +6740,7 @@ function renderModalImages() {
       <img src="${thumb}" alt="${escapeHtml(img.filename || 'imagem')}" class="modal-image-thumb">
       <div class="modal-image-info">
         <div class="modal-image-name">${escapeHtml(img.filename || 'imagem')}</div>
-        <input type="text" class="modal-image-name-field" placeholder="Nome (ex: Cardápio salgados)" value="${escapeHtml(img.name || '')}" data-idx="${idx}">
+        <input type="text" class="modal-image-name-field" placeholder="Nome (exemplo: Cardápio de salgados)" value="${escapeHtml(img.name || '')}" data-idx="${idx}">
         <input type="text" class="modal-image-desc" placeholder="Sobre o que é esta imagem" value="${escapeHtml(img.description || '')}" data-idx="${idx}">
       </div>
       <button type="button" class="modal-image-remove" data-idx="${idx}" title="Remover">&times;</button>
@@ -6449,7 +6796,7 @@ function renderModalLinks() {
       <div class="modal-image-info">
         <div class="modal-image-name">${escapeHtml(lk.url || '')}</div>
         <input type="text" class="modal-link-url" placeholder="https://..." value="${escapeHtml(lk.url || '')}" data-idx="${idx}">
-        <input type="text" class="modal-image-desc" placeholder="Nome/sobre o que é este link" value="${escapeHtml(lk.description || '')}" data-idx="${idx}">
+        <input type="text" class="modal-image-desc" placeholder="Nome ou descrição do link" value="${escapeHtml(lk.description || '')}" data-idx="${idx}">
       </div>
       <button type="button" class="modal-link-remove" data-idx="${idx}" title="Remover">&times;</button>
     `;
@@ -6487,7 +6834,7 @@ function addTrainingLinkFromInputs() {
 
   if (!url) { alert('Digite o endereço do link.'); return; }
   if (!/^https?:\/\//i.test(url) && !/^[\w-]+(\.[\w-]+)+/.test(url)) {
-    alert('Link inválido. Comece com https:// (ex: https://exemplo.com/cardapio).');
+    alert('Link inválido. Comece com https:// (exemplo: https://exemplo.com/cardapio).');
     return;
   }
   if (modalPendingLinks.length >= 10) { alert('Máximo de 10 links por treinamento.'); return; }
@@ -6938,8 +7285,8 @@ function updateAutoMsgConnectBtn() {
 
 function autoMsgConnect() {
   const zap = getAutoMsgSelectedZap();
-  if (!zap) { alert('Escolha uma conta no botao > (canto inferior esquerdo).'); return; }
-  if (getZapStatusInfo(zap).online) { alert('Esta conta ja esta conectada.'); return; }
+  if (!zap) { alert('Escolha uma conta no botão > (canto inferior esquerdo).'); return; }
+  if (getZapStatusInfo(zap).online) { alert('Esta conta já está conectada.'); return; }
   openConnectModal(zap.id, zap.name, zap.phone);
 }
 
@@ -7011,17 +7358,17 @@ function updateAutoMsgCampaign() {
     let countdown = '';
     if (s.nextAt && s.nextAt > Date.now()) {
       const d = Math.max(0, Math.round((s.nextAt - Date.now()) / 1000));
-      countdown = ` - proxima em ${Math.floor(d / 60)}:${String(d % 60).padStart(2, '0')}`;
+      countdown = ` — próxima em ${Math.floor(d / 60)}:${String(d % 60).padStart(2, '0')}`;
     }
     label = `Enviando... ${c.sent}/${c.total}${countdown}`;
   } else if (s.status === 'done') {
-    label = `Concluida: ${c.sent}/${c.total}`;
+    label = `Concluída: ${c.sent}/${c.total}`;
   } else if (s.status === 'stopped') {
     label = `Parada: ${c.sent}/${c.total}`;
   } else {
-    label = `${c.sent}/${c.total} enviadas`;
+    label = `${c.sent}/${c.total} ${c.sent === 1 ? 'enviada' : 'enviadas'}`;
   }
-  if (c.failed) label += `, ${c.failed} falha(s)`;
+  if (c.failed) label += `, ${formatCount(c.failed, 'falha', 'falhas')}`;
   text.textContent = label;
   if (stopBtn) stopBtn.style.display = s.status === 'running' ? '' : 'none';
 }
@@ -7058,7 +7405,7 @@ function autoMsgOnFiles(fileList) {
   const files = Array.from(fileList || []);
   for (const f of files) {
     if (f.size > MAX) {
-      alert(`Arquivo grande demais (maximo 15MB): ${f.name}`);
+      alert(`Arquivo grande demais (máximo de 15 MB): ${f.name}`);
       continue;
     }
     const reader = new FileReader();
@@ -7072,7 +7419,7 @@ function autoMsgOnFiles(fileList) {
       });
       autoMsgRenderChips();
     };
-    reader.onerror = () => alert(`Nao foi possivel ler o arquivo: ${f.name}`);
+    reader.onerror = () => alert(`Não foi possível ler o arquivo: ${f.name}`);
     reader.readAsDataURL(f);
   }
 }
@@ -7095,7 +7442,7 @@ async function autoMsgToggleMic() {
     return;
   }
   if (!navigator.mediaDevices || typeof MediaRecorder === 'undefined') {
-    alert('Ditado indisponivel nesta versao do sistema.');
+    alert('Ditado indisponível nesta versão do sistema.');
     return;
   }
   try {
@@ -7123,7 +7470,7 @@ async function autoMsgToggleMic() {
           input.value = (input.value ? input.value.replace(/\s+$/, '') + ' ' : '') + String(text).trim();
           input.focus();
         } else {
-          alert('Nao consegui transcrever o audio. Tente falar mais perto do microfone.');
+          alert('Não consegui transcrever o áudio. Tente falar mais perto do microfone.');
         }
       } catch (e) {
         alert('Erro ao transcrever: ' + (e && e.message ? e.message : e));
@@ -7136,9 +7483,9 @@ async function autoMsgToggleMic() {
     autoMsgRecorder = rec;
     btn.classList.add('recording');
     btn.textContent = 'Gravando...';
-    btn.title = 'Clique para parar a gravacao';
+    btn.title = 'Clique para parar a gravação';
   } catch (e) {
-    alert('Microfone indisponivel: ' + (e && e.message ? e.message : e));
+    alert('Microfone indisponível: ' + (e && e.message ? e.message : e));
   }
 }
 
@@ -7153,7 +7500,7 @@ async function autoMsgSend() {
   const attachments = autoMsgAttachments.slice();
 
   if (!zap) {
-    alert('Escolha a conta no botao > (canto inferior esquerdo) antes de enviar.');
+    alert('Escolha a conta no botão > (canto inferior esquerdo) antes de enviar.');
     return;
   }
   if (!text && !attachments.length) return;
@@ -7191,7 +7538,7 @@ async function autoMsgStop() {
     alert('Nenhuma campanha em andamento.');
     return;
   }
-  if (!confirm('Parar a campanha? A fila sera mantida e pode continuar depois.')) return;
+  if (!confirm('Parar a campanha? A fila será mantida e pode continuar depois.')) return;
   try {
     const next = await window.electronAPI.autoMsgStop();
     if (next) renderAutoMsgState(next);
@@ -7216,7 +7563,7 @@ function autoMsgOnIncoming(data) {
   const known = (st.recipients || []).some(r => String(r.phone) === phone);
   if (!known) return;
 
-  const body = String(data.body || '').trim() || '[midia/audio]';
+  const body = String(data.body || '').trim() || '[mídia/áudio]';
   const previewMsg = body.length > 120 ? body.substring(0, 120) + '...' : body;
   if (window.electronAPI && window.electronAPI.autoMsgNote) {
     window.electronAPI.autoMsgNote(String(autoMsgViewZap), `Resposta de +${phone}: "${previewMsg}"`)
@@ -7232,8 +7579,9 @@ let agentBusy = false;
 let agentContactsCache = null;
 let agentMentions = {};
 let agentDictating = false;
+let agentDictationStarting = false;
+let agentDictationSession = null;
 let agentRecorder = null;
-let agentRecChunks = [];
 let agentImages = [];
 let agentImageSeq = 0;
 let agentInChatMode = false;
@@ -7385,7 +7733,7 @@ async function sendAgentMessage() {
     if (typing && typing.parentNode) typing.parentNode.removeChild(typing);
     agentHistory.push({
       role: 'user',
-      content: text || (images.length ? `[${images.length} imagem(ns) enviada(s)]` : '')
+      content: text || (images.length ? `[${formatCount(images.length, 'imagem enviada', 'imagens enviadas')}]` : '')
     });
     const steps = (res && res.steps) || [];
     steps.forEach(appendDashToolLine);
@@ -7446,7 +7794,7 @@ async function loadDashContacts() {
   const list = [];
   try {
     for (const z of zapsData) {
-      const convs = await window.electronAPI.whatsappConversations(String(z.id));
+      const convs = await fetchZapConversations(z.id);
       (convs || []).forEach(c => {
         const contact = c.contact || {};
         const number = String(contact.number || contact.id || '').replace(/@.*/, '').replace(/\D/g, '');
@@ -7557,60 +7905,159 @@ function collectDashMentions(text) {
   return out;
 }
 
-// --------------------------- Dictado (voz) ---------------------------
-function toggleDashDictation() {
-  const btn = document.getElementById('dashChatMic');
-  if (!btn) return;
-  if (agentDictating && agentRecorder) {
-    try { agentRecorder.stop(); } catch (_) {}
-    return;
-  }
-  if (!navigator.mediaDevices || typeof MediaRecorder === 'undefined') {
-    alert('Ditado indisponivel nesta versao do sistema.');
-    return;
-  }
-  navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => {
-    const rec = new MediaRecorder(stream);
-    agentRecChunks = [];
-    rec.ondataavailable = (e) => { if (e.data && e.data.size) agentRecChunks.push(e.data); };
-    rec.onstop = async () => {
-      stream.getTracks().forEach(t => t.stop());
-      agentDictating = false;
-      agentRecorder = null;
+// --------------------------- Ditado (voz) ---------------------------
+const AGENT_DICTATION_SEGMENT_MS = 5000;
+
+function appendDashTranscript(text) {
+  const input = document.getElementById('dashChatInput');
+  const transcript = String(text || '').trim();
+  if (!input || !transcript) return;
+  input.value = (input.value ? input.value.replace(/\s+$/, '') + ' ' : '') + transcript;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+}
+
+async function transcribeDashDictationSegment(blob, session) {
+  if (!blob || blob.size < 400) return;
+  const b64 = await blobToBase64(blob);
+  const voiceZap = zapsData.find(z => String(z.id) === String(autoMsgViewZap)) || zapsData[0] || {};
+  const text = await window.electronAPI.autoMsgTranscribe(
+    { data: b64, mimetype: blob.type, size: blob.size },
+    voiceZap.id
+  );
+  if (agentDictationSession === session || session.stopping) appendDashTranscript(text);
+}
+
+function finishAgentDictation(session) {
+  if (!session || session.finished) return;
+  session.finished = true;
+  clearTimeout(session.segmentTimer);
+  session.transcription.then(() => {
+    session.stream.getTracks().forEach(track => track.stop());
+    if (agentDictationSession !== session) return;
+    agentDictationSession = null;
+    agentRecorder = null;
+    agentDictating = false;
+    const btn = document.getElementById('dashChatMic');
+    if (btn) {
+      btn.disabled = false;
       btn.classList.remove('recording');
       btn.title = 'Ditar mensagem (voz)';
-      const blob = new Blob(agentRecChunks, { type: (agentRecChunks[0] && agentRecChunks[0].type) || 'audio/webm' });
-      if (blob.size < 400) return;
-      btn.title = 'Transcrevendo...';
-      try {
-        const b64 = await blobToBase64(blob);
-        const voiceZap = (zapsData.find(z => String(z.id) === String(autoMsgViewZap)) || zapsData[0] || {});
-        const text = await window.electronAPI.autoMsgTranscribe(
-          { data: b64, mimetype: blob.type, size: blob.size },
-          voiceZap.id
-        );
-        const input = document.getElementById('dashChatInput');
-        if (text && String(text).trim() && input) {
-          input.value = (input.value ? input.value.replace(/\s+$/, '') + ' ' : '') + String(text).trim();
-          updateDashHint();
-          input.focus();
-        } else {
-          alert('Nao consegui transcrever o audio. Tente falar mais perto do microfone.');
-        }
-      } catch (e) {
-        alert('Erro ao transcrever: ' + (e && e.message ? e.message : e));
-      } finally {
-        btn.title = 'Ditar mensagem (voz)';
-      }
-    };
-    rec.start();
-    agentRecorder = rec;
-    agentDictating = true;
-    btn.classList.add('recording');
-    btn.title = 'Parar gravacao';
-  }).catch(() => {
-    alert('Nao consegui acessar o microfone.');
+    }
   });
+}
+
+function startAgentDictationSegment(session) {
+  if (session.stopping || session.finished || agentDictationSession !== session) return;
+  let recorder;
+  try {
+    recorder = new MediaRecorder(session.stream);
+  } catch (error) {
+    session.stopping = true;
+    finishAgentDictation(session);
+    alert('Não consegui iniciar o ditado: ' + (error.message || error));
+    return;
+  }
+
+  const chunks = [];
+  session.recorder = recorder;
+  agentRecorder = recorder;
+  recorder.ondataavailable = (event) => {
+    if (event.data && event.data.size) chunks.push(event.data);
+  };
+  recorder.onerror = () => {
+    session.stopping = true;
+    finishAgentDictation(session);
+  };
+  recorder.onstop = () => {
+    clearTimeout(session.segmentTimer);
+    const blob = new Blob(chunks, { type: (chunks[0] && chunks[0].type) || 'audio/webm' });
+    session.transcription = session.transcription
+      .then(() => transcribeDashDictationSegment(blob, session))
+      .catch((error) => {
+        if (!session.errorShown) {
+          session.errorShown = true;
+          alert('Não consegui transcrever um trecho do ditado: ' + (error.message || error));
+        }
+      });
+    if (session.stopping || session.finished) finishAgentDictation(session);
+    else startAgentDictationSegment(session);
+  };
+
+  try {
+    recorder.start();
+  } catch (error) {
+    session.stopping = true;
+    finishAgentDictation(session);
+    alert('Não consegui iniciar o ditado: ' + (error.message || error));
+    return;
+  }
+  session.segmentTimer = setTimeout(() => {
+    if (recorder.state !== 'inactive') recorder.stop();
+  }, AGENT_DICTATION_SEGMENT_MS);
+}
+
+async function toggleDashDictation() {
+  const btn = document.getElementById('dashChatMic');
+  if (!btn || agentDictationStarting) return;
+
+  if (agentDictating && agentDictationSession) {
+    const session = agentDictationSession;
+    if (session.stopping) return;
+    session.stopping = true;
+    btn.classList.remove('recording');
+    btn.disabled = true;
+    btn.title = 'Finalizando ditado...';
+    clearTimeout(session.segmentTimer);
+    if (session.recorder && session.recorder.state !== 'inactive') {
+      try { session.recorder.stop(); } catch (_) { finishAgentDictation(session); }
+    }
+    return;
+  }
+
+  if (!navigator.mediaDevices || typeof MediaRecorder === 'undefined') {
+    alert('Ditado indisponível nesta versão do sistema.');
+    return;
+  }
+
+  let stream = null;
+  agentDictationStarting = true;
+  btn.disabled = true;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const session = {
+      stream,
+      recorder: null,
+      segmentTimer: null,
+      transcription: Promise.resolve(),
+      stopping: false,
+      finished: false,
+      errorShown: false
+    };
+    const audioTrack = stream.getAudioTracks()[0];
+    if (audioTrack) {
+      audioTrack.onended = () => {
+        if (agentDictationSession === session && !session.stopping) {
+          session.stopping = true;
+          finishAgentDictation(session);
+        }
+      };
+    }
+    agentDictationSession = session;
+    agentDictating = true;
+    startAgentDictationSegment(session);
+    if (!session.finished) {
+      btn.classList.add('recording');
+      btn.title = 'Parar ditado';
+    }
+  } catch (_) {
+    if (stream) stream.getTracks().forEach(track => track.stop());
+    alert('Não consegui acessar o microfone.');
+  } finally {
+    agentDictationStarting = false;
+    if (!agentDictating) btn.disabled = false;
+  }
 }
 
 // --------------------------- Imagens ---------------------------
@@ -7624,7 +8071,7 @@ function attachDashFile() {
     if (!files.length) return;
     for (const f of files) {
       if (!f.type || !f.type.startsWith('image/')) {
-        alert('"' + f.name + '" nao e uma imagem.');
+        alert('"' + f.name + '" não é uma imagem.');
         continue;
       }
       try {
@@ -7633,7 +8080,7 @@ function attachDashFile() {
         agentImages.push({ id, dataUrl, mime: f.type, name: f.name });
         addDashAttachChip(id, dataUrl, f.name);
       } catch (_) {
-        alert('Nao consegui ler a imagem: ' + f.name);
+        alert('Não consegui ler a imagem: ' + f.name);
       }
     }
     syncDashAttachUI();
@@ -7788,7 +8235,7 @@ function buildServerTermLine(entry) {
 function clearServerTerminalDom() {
   const term = document.getElementById('serverTerminal');
   if (!term) return;
-  term.innerHTML = '<div class="server-terminal-empty" id="serverTerminalEmpty">Nenhum evento ainda. Os eventos do servidor aparecerao aqui.</div>';
+  term.innerHTML = '<div class="server-terminal-empty" id="serverTerminalEmpty">Nenhum evento ainda. Os eventos do servidor aparecerão aqui.</div>';
 }
 
 function serverTerminalMatches(entry, query) {
@@ -7817,7 +8264,7 @@ function renderServerTerminal() {
     empty.id = 'serverTerminalEmpty';
     empty.textContent = query
       ? `Nenhum evento encontrado para "${query}".`
-      : 'Nenhum evento ainda. Os eventos do servidor aparecerao aqui.';
+      : 'Nenhum evento ainda. Os eventos do servidor aparecerão aqui.';
     term.appendChild(empty);
     return;
   }
@@ -7949,7 +8396,7 @@ function renderStorageAnalytics(disk) {
   if (!card || !fill) return;
 
   if (!disk) {
-    if (sub) sub.textContent = 'Disco indisponivel neste servidor.';
+    if (sub) sub.textContent = 'Disco indisponível neste servidor.';
     if (pctEl) pctEl.textContent = '--';
     if (usedEl) usedEl.textContent = '--';
     if (freeEl) freeEl.textContent = '--';
@@ -7967,7 +8414,7 @@ function renderStorageAnalytics(disk) {
   if (freeEl) freeEl.textContent = formatGbFromMb(disk.freeMB);
   if (totalEl) totalEl.textContent = formatGbFromMb(disk.totalMB);
   if (sub) {
-    sub.textContent = `Disco ${disk.path || '/'} · ${formatGbFromMb(disk.freeMB)} livres para sessoes, audios e backups`;
+    sub.textContent = `Disco ${disk.path || '/'} · ${formatGbFromMb(disk.freeMB)} livres para sessões, áudios e backups`;
   }
   card.classList.toggle('is-warn', pct >= 75 && pct < 90);
   card.classList.toggle('is-critical', pct >= 90);
@@ -8017,7 +8464,6 @@ function renderRamLabels(ram, resources) {
   const swapEl = document.getElementById('ramSwapLabel');
   const swapItem = document.getElementById('ramSwapItem');
   const card = document.getElementById('ramCard');
-  const badge = document.getElementById('ramLiveBadge');
 
   const totalMB = analyticsNum(ram.totalMB);
   const usedMB = analyticsNum(ram.usedMB);
@@ -8053,21 +8499,14 @@ function renderRamLabels(ram, resources) {
     const cores = analyticsNum(resources && resources.cpus) || 0;
     const load = resources && Array.isArray(resources.loadavg) ? analyticsNum(resources.loadavg[0]) : 0;
     const parts = [`${pct}% em uso`];
-    if (cores) parts.push(`${cores} nucleo${cores === 1 ? '' : 's'}`);
+    if (cores) parts.push(`${cores} núcleo${cores === 1 ? '' : 's'}`);
     if (load) parts.push(`carga ${load.toFixed(2).replace('.', ',')}`);
     sub.textContent = parts.join(' · ');
   }
 
   if (card) {
-    card.classList.toggle('is-high', pct >= 78 && pct < 90);
-    card.classList.toggle('is-critical', pct >= 90);
-  }
-  if (badge) {
-    const last = ramSamples[ramSamples.length - 1];
-    const stale = !last || Date.now() - last.t > 20000;
-    badge.classList.toggle('is-offline', stale);
-    const label = document.getElementById('ramLiveLabel');
-    if (label) label.textContent = stale ? 'SEM SINAL' : 'AO VIVO';
+    card.classList.toggle('is-high', pct >= 75 && pct < 85);
+    card.classList.toggle('is-critical', pct >= 85);
   }
 }
 
@@ -8178,7 +8617,7 @@ function serverZapStatusLabel(status) {
     waiting_pairing: 'Aguardando pareamento',
     pairing_accepted: 'Sincronizando',
     authenticated: 'Autenticado',
-    auth_failure: 'Erro de autenticacao',
+    auth_failure: 'Erro de autenticação',
     pairing_error: 'Erro de pareamento',
     disconnected: 'Desconectado'
   };
@@ -8321,7 +8760,7 @@ function ensureServerErrorsModal() {
       <div class="server-errors-head">
         <div class="server-errors-title">
           <h3>Erros do servidor</h3>
-          <p id="serverErrorsSub">desde o ultimo reinicio</p>
+          <p id="serverErrorsSub">desde o último reinício</p>
         </div>
         <span class="server-errors-total" id="serverErrorsTotal">0</span>
       </div>
@@ -8356,7 +8795,7 @@ function renderServerErrorsModal() {
   if (total) total.textContent = String(errors.length);
   if (sub) {
     sub.textContent = serverErrorWindowStart > 0
-      ? `desde o ultimo reinicio (${serverClock(serverErrorWindowStart)} ${String(new Date(serverErrorWindowStart).getDate()).padStart(2, '0')}/${String(new Date(serverErrorWindowStart).getMonth() + 1).padStart(2, '0')})`
+      ? `desde o último reinício (${serverClock(serverErrorWindowStart)} ${String(new Date(serverErrorWindowStart).getDate()).padStart(2, '0')}/${String(new Date(serverErrorWindowStart).getMonth() + 1).padStart(2, '0')})`
       : 'erros do log do servidor';
   }
   if (!list) return;
@@ -8364,7 +8803,7 @@ function renderServerErrorsModal() {
   if (!errors.length) {
     const empty = document.createElement('p');
     empty.className = 'server-errors-empty';
-    empty.textContent = 'Nenhum erro desde o ultimo reinicio.';
+    empty.textContent = 'Nenhum erro desde o último reinício.';
     list.appendChild(empty);
     return;
   }
@@ -8447,12 +8886,12 @@ function serverTooltipStateLine(o) {
   const broken = zaps.filter((z) => z.status === 'auth_failure' || z.status === 'pairing_error').length;
   const connected = zaps.filter((z) => z.status === 'ready').length;
   if (!o.running) {
-    return { text: o.paused ? 'Servidor desligado' : 'Servidor sem conexao', cls: 'bad' };
+    return { text: o.paused ? 'Servidor desligado' : 'Servidor sem conexão', cls: 'bad' };
   }
   if (o.level === 'bad') {
-    if (broken > 0) return { text: `${broken} ${broken === 1 ? 'Zap comprometido' : 'Zaps comprometidos'} (sessao invalidada - pareie de novo)`, cls: 'bad' };
-    if (zaps.length > 0 && connected === 0) return { text: 'Nenhum Zap conectado - o servidor nao envia mensagens', cls: 'bad' };
-    return { text: o.label || 'Servidor com problema critico', cls: 'bad' };
+    if (broken > 0) return { text: `${broken} ${broken === 1 ? 'Zap comprometido' : 'Zaps comprometidos'} (sessão invalidada — faça o pareamento novamente)`, cls: 'bad' };
+    if (zaps.length > 0 && connected === 0) return { text: 'Nenhum Zap conectado — o servidor não envia mensagens', cls: 'bad' };
+    return { text: o.label || 'Servidor com problema crítico', cls: 'bad' };
   }
   if (o.level === 'warn') {
     if (errCount > 0) return { text: `Funcionando com ${errCount} ${errCount === 1 ? 'erro' : 'erros'}`, cls: 'warn' };
@@ -8525,28 +8964,30 @@ function buildServerStatusTooltip(o) {
     const failed = Number(totals.failed) || 0;
     const p50 = stt.timing && stt.timing.stt ? Number(stt.timing.stt.p50) || 0 : 0;
     const health = stt.engine ? stt.engine.healthy : null;
-    const parts = [`${done} transcrito(s)`];
+    const parts = [formatCount(done, 'transcrito', 'transcritos')];
     parts.push(pending || running ? `fila ${pending + running}` : 'fila vazia');
-    if (p50 > 0) parts.push(`p50 ${p50 >= 1000 ? (p50 / 1000).toFixed(1) + 's' : p50 + 'ms'}`);
-    if (failed > 0) parts.push(`${failed} falha(s)`);
+    if (p50 > 0) parts.push(`p50 ${p50 >= 1000 ? (p50 / 1000).toFixed(1) + ' s' : p50 + ' ms'}`);
+    if (failed > 0) parts.push(formatCount(failed, 'falha', 'falhas'));
     const cls = health === false ? 'bad' : (failed > 0 ? 'warn' : (pending + running > 0 ? 'warn' : 'ok'));
     const label = health === false ? 'Áudio (motor parado)' : 'Áudio';
     box.appendChild(serverTooltipRow(label, parts.join(' · '), cls));
   }
 
   const sysUp = Number(o.systemUptime) || 0;
-  if (sysUp > 0) box.appendChild(serverTooltipRow('VPS ligada ha', serverFormatChrono(sysUp), ''));
+  if (sysUp > 0) box.appendChild(serverTooltipRow('VPS ligada há', serverFormatChrono(sysUp), ''));
 
   const sinceBoot = serverErrorsSinceBoot();
   const lastErr = sinceBoot.length ? sinceBoot[sinceBoot.length - 1] : null;
   if (lastErr && lastErr.msg) {
     const short = String(lastErr.msg).length > 90 ? String(lastErr.msg).slice(0, 90) + '...' : String(lastErr.msg);
-    box.appendChild(serverTooltipRow('Ultimo erro', `${serverErrorStamp(lastErr)} - ${short}`, 'warn'));
+    box.appendChild(serverTooltipRow('Último erro', `${serverErrorStamp(lastErr)} - ${short}`, 'warn'));
   }
 
   if (Number.isFinite(Number(o.remoteAgeSec)) && o.remoteAgeSec != null) {
     const sec = Number(o.remoteAgeSec);
-    box.appendChild(serverTooltipRow('Atualizado', sec < 60 ? `ha ${Math.max(0, Math.floor(sec))}s` : `ha ${Math.floor(sec / 60)}min`, sec > 300 ? 'warn' : ''));
+    box.appendChild(serverTooltipRow('Atualizado', sec < 60
+      ? `há ${formatCount(Math.max(0, Math.floor(sec)), 'segundo', 'segundos')}`
+      : `há ${formatCount(Math.floor(sec / 60), 'minuto', 'minutos')}`, sec > 300 ? 'warn' : ''));
   }
   return box;
 }
@@ -8598,7 +9039,7 @@ function updateServerOverviewDom(o) {
   const btn = document.getElementById('serverRestartBtn');
   if (btn && !btn.classList.contains('is-busy')) {
     btn.disabled = false;
-    btn.title = 'Reinicia a VPS inteira. O bot volta sozinho em cerca de 1 minuto.';
+    btn.title = 'Reinicia a VPS inteira. O aplicativo volta sozinho em cerca de 1 minuto.';
   }
 
   const total = Math.max(0, Number(o.total) || 0);
@@ -8677,7 +9118,7 @@ async function refreshServerOverview() {
 
 async function restartServer() {
   if (!window.electronAPI || !window.electronAPI.serverRestart) return;
-  const question = 'Reiniciar o servidor agora?\n\nA VPS inteira sera reiniciada e o bot volta sozinho em cerca de 1 minuto. As conversas continuam salvas.';
+  const question = 'Reiniciar o servidor agora?\n\nA VPS inteira será reiniciada e o aplicativo volta sozinho em cerca de 1 minuto. As conversas continuam salvas.';
   const ok = window.electronAPI.nativeConfirm
     ? window.electronAPI.nativeConfirm(question)
     : window.confirm(question);
@@ -8693,7 +9134,7 @@ async function restartServer() {
   try {
     const r = await window.electronAPI.serverRestart();
     if (r && r.ok === false) {
-      alert(`Nao foi possivel reiniciar o servidor: ${r.error || 'erro desconhecido'}`);
+      alert(`Não foi possível reiniciar o servidor: ${r.error || 'erro desconhecido'}`);
       return;
     }
     started = true;
@@ -8721,7 +9162,7 @@ function showRestartOverlay() {
       <div class="server-restart-box">
         <div class="server-restart-spinner" aria-hidden="true"></div>
         <h3>Reiniciando o servidor</h3>
-        <p id="serverRestartText">A VPS esta reiniciando. O painel volta sozinho assim que o servidor responder.</p>
+        <p id="serverRestartText">A VPS está reiniciando. O painel volta sozinho assim que o servidor responder.</p>
         <div class="server-restart-progress"><span id="serverRestartBar"></span></div>
         <div class="server-restart-meta" id="serverRestartMeta">aguardando o servidor...</div>
       </div>`;
@@ -8734,7 +9175,7 @@ function showRestartOverlay() {
     const meta = document.getElementById('serverRestartMeta');
     const bar = document.getElementById('serverRestartBar');
     const elapsed = Math.round((Date.now() - startedAt) / 1000);
-    if (meta) meta.textContent = `aguardando o servidor... ${elapsed}s`;
+    if (meta) meta.textContent = `aguardando o servidor... ${formatCount(elapsed, 'segundo', 'segundos')}`;
     if (bar) bar.style.width = `${Math.min(96, 8 + elapsed * 2.2)}%`;
     let alive = false;
     try {
@@ -8846,7 +9287,7 @@ function initServerPage() {
         } else if (r && r.ok) {
           flashTermAction(downloadBtn, 'Log salvo!');
         } else if (r && !r.canceled) {
-          alert(r.error || 'Nao foi possivel salvar o log.');
+          alert(r.error || 'Não foi possível salvar o log.');
         }
       } catch (e) {
         alert('Erro ao salvar o log: ' + e.message);
@@ -8971,7 +9412,7 @@ function startApp() {
         time: serverClock(),
         level: 'error',
         source: 'PAINEL',
-        msg: `Promessa nao tratada no painel: ${msg}`
+        msg: `Promessa não tratada no painel: ${msg}`
       });
     } catch (_) {}
   });

@@ -69,7 +69,7 @@ function renderPage(state, logs, opts) {
     return `<tr>
       <td>${escapeHtml(z.name || z.id)}</td>
       <td>${statusPill(z.status)}</td>
-      <td>${z.enabled === false ? 'desligado' : 'ligado'} / auto: ${z.autoReply ? 'sim' : 'nao'}</td>
+      <td>${z.enabled === false ? 'desligado' : 'ligado'} / resposta automática: ${z.autoReply ? 'sim' : 'não'}</td>
       <td>${connection}</td>
       <td>${actions}</td>
     </tr>`;
@@ -106,16 +106,16 @@ pre{background:#0b1220;color:#d1d5db;padding:12px;border-radius:8px;font-size:12
 <body>
 <div class="wrap">
 <h1>Assistente do Zap</h1>
-<p class="meta">Atualiza a cada 5s &middot; uptime ${escapeHtml(String(state.uptime || 0))}s &middot; plataforma ${escapeHtml(state.platform || '?')} &middot; modo ${state.headless ? 'headless (servidor)' : 'com janela'}</p>
+<p class="meta">Atualiza a cada 5 segundos &middot; tempo de atividade ${escapeHtml(String(state.uptime || 0))} s &middot; plataforma ${escapeHtml(state.platform || '?')} &middot; modo ${state.headless ? 'sem interface (servidor)' : 'com janela'}</p>
 <p class="meta">Pasta de dados: <code>${escapeHtml(state.dataDir || '?')}</code></p>
 <div class="card">
 <h2 style="margin-top:0">Zaps (${zapsCount})</h2>
-${zapsCount ? `<table><thead><tr><th>Zap</th><th>Status</th><th>Ligado</th><th>Conexao</th><th>Acao</th></tr></thead><tbody>${rows}</tbody></table>
-<p class="hint">Informe o numero do celular (DDI + DDD + numero) e clique em Gerar codigo. O codigo aparece nesta pagina e vale por poucos minutos: no celular, abra WhatsApp &gt; Dispositivos vinculados &gt; Vincular dispositivo &gt; Vincular com numero de telefone. Depois de logado a sessao fica salva e o app reconecta sozinho ao reiniciar.</p>`
-  : '<p class="empty">Nenhum zap configurado ainda. Configure no app do Windows e copie os arquivos zaps.json / providers.json / trainings.json para a pasta de dados do servidor.</p>'}
+${zapsCount ? `<table><thead><tr><th>Zap</th><th>Status</th><th>Ligado</th><th>Conexão</th><th>Ação</th></tr></thead><tbody>${rows}</tbody></table>
+<p class="hint">Informe o número do celular (DDI + DDD + número) e clique em Gerar código. O código aparece nesta página e vale por poucos minutos: no celular, abra WhatsApp &gt; Dispositivos vinculados &gt; Vincular dispositivo &gt; Vincular com número de telefone. Depois de fazer login, a sessão fica salva e o aplicativo reconecta sozinho ao reiniciar.</p>`
+  : '<p class="empty">Nenhum Zap configurado ainda. Configure no aplicativo do Windows e copie os arquivos zaps.json / providers.json / trainings.json para a pasta de dados do servidor.</p>'}
 </div>
 <div class="card">
-<h2 style="margin-top:0">Logs recentes (ultimas 80 linhas)</h2>
+<h2 style="margin-top:0">Logs recentes (últimas 80 linhas)</h2>
 <pre>${logText}</pre>
 </div>
 </div>

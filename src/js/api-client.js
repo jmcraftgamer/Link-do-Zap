@@ -261,6 +261,7 @@ function createRemoteApi(options) {
       httpClient.post(api(`/zaps/${encodePath(zapId)}/send-media`), { phone, media },
         { timeoutMs: HEAVY_TIMEOUT_MS }),
     whatsappConversations: (zapId) => httpClient.get(api(`/zaps/${encodePath(zapId)}/conversations`)),
+    messageActivity: (zapId) => httpClient.get(api(`/zaps/${encodePath(zapId)}/activity`)),
     whatsappMessages: (zapId, chatId) =>
       httpClient.get(api(`/zaps/${encodePath(zapId)}/conversations/${encodePath(chatId)}/messages`)),
     whatsappChatHistory: (zapId, chatId, limit) =>
@@ -324,6 +325,7 @@ function createRemoteApi(options) {
     billingOverview: () => httpClient.get(api('/billing/overview')),
     billingPay: (zapId, period, signature) => httpClient.post(api(`/zaps/${encodePath(zapId)}/billing/pay`), { period, signature }),
     billingExtend: (zapId, period, days, reason, requestId) => httpClient.post(api(`/zaps/${encodePath(zapId)}/billing/extend`), { period, days, reason, requestId }),
+    billingCancel: (zapId, period, reason) => httpClient.post(api(`/zaps/${encodePath(zapId)}/billing/cancel`), { period, reason }),
     loadProviders: () => httpClient.get(api('/providers')),
     saveProviders: (data) => httpClient.put(api('/providers'), { providers: data }),
     saveProvider: (id, data) => httpClient.put(api(`/providers/${encodePath(id)}`), { provider: data }),

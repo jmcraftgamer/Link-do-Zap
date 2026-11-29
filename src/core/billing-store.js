@@ -6,7 +6,7 @@ const crypto = require('crypto');
 const { isValidPeriod } = require('./billing');
 
 function emptyLedger() {
-  return { version: 1, payments: [], extensions: [] };
+  return { version: 1, payments: [], extensions: [], cancellations: [] };
 }
 
 function validateLedger(value) {
@@ -18,6 +18,13 @@ function validateLedger(value) {
   }
   for (const extension of value.extensions) {
     if (!extension || !extension.zapId || !isValidPeriod(extension.period) || !Number.isFinite(Date.parse(extension.newGraceEndsAt))) throw new Error('prorrogacao invalida no livro');
+  }
+  if (value.cancellations == null) value.cancellations = [];
+  if (!Array.isArray(value.cancellations)) throw new Error('cancelamentos invalidos no livro');
+  for (const cancellation of value.cancellations) {
+    if (!cancellation || !cancellation.zapId || !isValidPeriod(cancellation.period) || !Number.isFinite(Date.parse(cancellation.cancelledAt))) {
+      throw new Error('cancelamento invalido no livro');
+    }
   }
   return value;
 }
@@ -107,11 +114,20 @@ class BillingStore {
       .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
   }
 
+  cancellationsFor(zapId) {
+    return this.ledger.cancellations
+      .filter((cancellation) => String(cancellation.zapId) === String(zapId))
+      .sort((a, b) => Date.parse(b.cancelledAt) - Date.parse(a.cancelledAt));
+  }
+
   appendPayment(input) {
     const source = input && typeof input === 'object' ? input : {};
     const zapId = String(source.zapId || '').trim();
     const period = String(source.period || '').trim();
     if (!zapId || !isValidPeriod(period)) throw new Error('pagamento invalido');
+    if (this.ledger.cancellations.some((cancellation) => String(cancellation.zapId) === zapId && cancellation.period === period)) {
+      throw new Error('fatura cancelada');
+    }
     const duplicate = this.ledger.payments.find((payment) =>
       String(payment.zapId) === zapId && payment.period === period
     );
@@ -140,6 +156,9 @@ class BillingStore {
     const period = String(source.period || '').trim();
     const days = Number(source.days);
     if (!zapId || !isValidPeriod(period)) throw new Error('prorrogacao invalida');
+    if (this.ledger.cancellations.some((cancellation) => String(cancellation.zapId) === zapId && cancellation.period === period)) {
+      throw new Error('fatura cancelada');
+    }
     if (!Number.isInteger(days) || days < 1 || days > 365) throw new Error('a prorrogacao deve ser entre 1 e 365 dias');
     const previous = Date.parse(source.previousGraceEndsAt);
     const next = Date.parse(source.newGraceEndsAt);
@@ -170,12 +189,42 @@ class BillingStore {
     return extension;
   }
 
+  appendCancellation(input) {
+    const source = input && typeof input === 'object' ? input : {};
+    const zapId = String(source.zapId || '').trim();
+    const period = String(source.period || '').trim();
+    if (!zapId || !isValidPeriod(period)) throw new Error('cancelamento invalido');
+    if (this.ledger.payments.some((payment) => String(payment.zapId) === zapId && payment.period === period)) {
+      throw new Error('fatura ja paga');
+    }
+    const duplicate = this.ledger.cancellations.find((cancellation) =>
+      String(cancellation.zapId) === zapId && cancellation.period === period
+    );
+    if (duplicate) return { cancellation: duplicate, duplicate: true };
+    const amountCents = Number(source.amountCents);
+    if (!Number.isInteger(amountCents) || amountCents < 0) throw new Error('valor do cancelamento invalido');
+    const cancellation = {
+      id: `can-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+      zapId,
+      period,
+      cancelledAt: new Date().toISOString(),
+      amountCents,
+      amount: amountCents / 100,
+      currency: String(source.currency || 'BRL').toUpperCase().slice(0, 3),
+      reason: String(source.reason || '').trim().slice(0, 500)
+    };
+    this.ledger.cancellations.push(cancellation);
+    this.save();
+    return { cancellation, duplicate: false };
+  }
+
   accessSnapshot() {
     this.assertReadable();
     return {
       version: this.ledger.version,
       payments: this.ledger.payments.map((payment) => ({ zapId: payment.zapId, period: payment.period })),
-      extensions: this.ledger.extensions.map((extension) => ({ ...extension }))
+      extensions: this.ledger.extensions.map((extension) => ({ ...extension })),
+      cancellations: this.ledger.cancellations.map((cancellation) => ({ zapId: cancellation.zapId, period: cancellation.period }))
     };
   }
 

@@ -1,0 +1,31 @@
+diff --git a/src/Client.js b/src/Client.js
+--- a/src/Client.js
++++ b/src/Client.js
+@@ -571,9 +571,18 @@
+-                window.codeInterval = setInterval(async () => {
+-                    const state =
+-                        window.require('WAWebSocketModel').Socket.state;
+-                    if (state != 'UNPAIRED' && state != 'UNPAIRED_IDLE') {
+-                        clearInterval(window.codeInterval);
+-                        return;
+-                    }
+-                    window.onCodeReceivedEvent(await getCode());
+-                }, intervalMs);
++                window.codeInterval = setInterval(async () => {
++                    try {
++                        const state =
++                            window.require('WAWebSocketModel').Socket.state;
++                        if (state != 'UNPAIRED' && state != 'UNPAIRED_IDLE') {
++                            clearInterval(window.codeInterval);
++                            return;
++                        }
++                        await window.onCodeReceivedEvent(await getCode());
++                    } catch (error) {
++                        clearInterval(window.codeInterval);
++                        window.codeInterval = undefined;
++                        console.warn(
++                            '[wwebjs] Falha ao renovar o codigo de pareamento:',
++                            error && error.message ? error.message : String(error),
++                        );
++                    }
++                }, intervalMs);

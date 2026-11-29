@@ -694,6 +694,24 @@ async function testFilaDeAudioFalhaDefinitivaPedeTexto() {
   assert.ok(/texto/i.test(sent[0]), 'cliente deve ser convidado a mandar texto');
 }
 
+async function testTranscricaoVaziaMarcaTipo() {
+  const responder = new AIResponder();
+  const previousFetch = global.fetch;
+  global.fetch = async () => ({ ok: true, json: async () => ({ text: '' }) });
+  try {
+    await assert.rejects(
+      () => responder.transcribeAudio(
+        { data: Buffer.from('audio').toString('base64'), mimetype: 'audio/ogg', size: 5 },
+        [{ id: 'o', name: 'OpenAI', apiKey: 'k' }],
+        'zap1'
+      ),
+      (error) => error.kind === 'empty' && error.defer === false
+    );
+  } finally {
+    global.fetch = previousFetch;
+  }
+}
+
 async function rodar(name, fn) {
   try {
     await fn();
@@ -710,6 +728,7 @@ async function runAsyncTests() {
   await rodar('transcricao: Gemini recebe base64 puro e signal de timeout', testGeminiUsaBase64SemBuffer);
   await rodar('transcricao: fila limita as transcricoes simultaneas', testFilaDeTranscricao);
   await rodar('transcricao: timeout aborta provedor travado', testTimeoutDeTranscricao);
+  await rodar('transcricao: resposta vazia e classificada como sem fala', testTranscricaoVaziaMarcaTipo);
   await rodar('audio scheduler: limite por zap, global e backpressure', testSchedulerLimits);
   await rodar('audio pipeline: retry com backoff ate transcrever', testPipelineRetry);
   await rodar('audio pipeline: credencial invalida vai para DLQ e pode reprocessar', testPipelineDeadLetter);

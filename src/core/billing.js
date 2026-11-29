@@ -102,6 +102,15 @@ function paidPeriodsOf(zapId, plan, ledger) {
   return paid;
 }
 
+function cancelledPeriodsOf(zapId, ledger) {
+  const cancelled = new Map();
+  for (const cancellation of (ledger && ledger.cancellations) || []) {
+    if (!cancellation || String(cancellation.zapId) !== String(zapId) || !isValidPeriod(cancellation.period)) continue;
+    cancelled.set(cancellation.period, cancellation);
+  }
+  return cancelled;
+}
+
 function effectiveGraceEndsAt(period, originalGraceEndsAt, ledger, zapId) {
   let effective = originalGraceEndsAt.getTime();
   for (const extension of (ledger && ledger.extensions) || []) {
@@ -131,6 +140,7 @@ function emptyBilling(status, reason, plan, ledger, now, zapId) {
     currency: plan ? plan.currency : 'BRL',
     startMonth: plan ? plan.startMonth : null,
     paidMonths: {},
+    cancelledMonths: {},
     invoices: [],
     dueMonths: [],
     overdueMonths: [],
@@ -138,7 +148,8 @@ function emptyBilling(status, reason, plan, ledger, now, zapId) {
     arrearsAmountCents: 0,
     oldestUnpaidPeriod: null,
     payments: ((ledger && ledger.payments) || []).filter((payment) => payment.zapId === zapId).sort((a, b) => Date.parse(b.paidAt) - Date.parse(a.paidAt)),
-    extensions: []
+    extensions: [],
+    cancellations: []
   };
 }
 
@@ -148,6 +159,7 @@ function describeBilling(zap, now = new Date(), ledger = {}) {
   if (!plan) return emptyBilling('no_plan', 'no_plan', null, ledger, now, zapId);
   if (!subscriptionEnabled(plan)) return emptyBilling('own_use', 'own_use', plan, ledger, now, zapId);
   const paid = paidPeriodsOf(zapId, plan, ledger);
+  const cancelled = cancelledPeriodsOf(zapId, ledger);
   const currentPeriod = monthKeyOf(now);
   const periods = periodSequence(plan.startMonth, addMonths(currentPeriod, 1));
   const invoices = periods.map((period) => {
@@ -156,7 +168,9 @@ function describeBilling(zap, now = new Date(), ledger = {}) {
     const originalGraceEndsAt = new Date(dueAt.getTime() + plan.graceDays * DAY_MS);
     const graceEndsAt = effectiveGraceEndsAt(period, originalGraceEndsAt, ledger, zapId);
     const isPaid = paid.has(period);
-    const status = isPaid ? 'paid' : now < dueAt ? 'pending' : now < graceEndsAt ? 'grace' : 'overdue';
+    const cancellation = cancelled.get(period) || null;
+    const isCancelled = !isPaid && !!cancellation;
+    const status = isPaid ? 'paid' : isCancelled ? 'cancelled' : now < dueAt ? 'pending' : now < graceEndsAt ? 'grace' : 'overdue';
     const extensions = ((ledger && ledger.extensions) || [])
       .filter((extension) => extension && extension.zapId === zapId && extension.period === period)
       .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
@@ -174,7 +188,10 @@ function describeBilling(zap, now = new Date(), ledger = {}) {
       currency: plan.currency,
       status,
       paid: isPaid,
-      payable: !isPaid && now >= paymentOpensAt,
+      cancelled: isCancelled,
+      cancelledAt: isCancelled ? cancellation.cancelledAt : null,
+      cancellation: isCancelled ? { ...cancellation } : null,
+      payable: !isPaid && !isCancelled && now >= paymentOpensAt,
       daysOverdue: status === 'overdue' ? Math.max(0, Math.floor((now.getTime() - graceEndsAt.getTime()) / DAY_MS)) : 0,
       extensions
     };
@@ -190,15 +207,17 @@ function describeBilling(zap, now = new Date(), ledger = {}) {
       ? 'grace'
       : !currentInvoice || currentInvoice.status === 'pending'
         ? 'pending'
-        : 'paid';
+        : currentInvoice.status === 'cancelled'
+          ? 'cancelled'
+          : 'paid';
   const active = status !== 'overdue';
-  const reason = status === 'overdue' ? 'atrasado' : status === 'grace' ? 'carencia' : status === 'pending' ? 'no_vencimento' : 'pago';
-  const nextPending = invoices.find((invoice) => !invoice.paid) || null;
+  const reason = status === 'overdue' ? 'atrasado' : status === 'grace' ? 'carencia' : status === 'pending' ? 'no_vencimento' : status === 'cancelled' ? 'isento' : 'pago';
+  const nextPending = invoices.find((invoice) => !invoice.paid && !invoice.cancelled) || null;
+  let nextDuePeriod = plan.startMonth > currentPeriod ? plan.startMonth : addMonths(currentPeriod, 1);
+  while (paid.has(nextDuePeriod) || cancelled.has(nextDuePeriod)) nextDuePeriod = addMonths(nextDuePeriod, 1);
   const nextDueDate = nextPending
     ? nextPending.dueDate
-    : plan.startMonth > currentPeriod
-      ? dateKey(periodDate(plan.startMonth, plan.dueDay))
-      : dateKey(periodDate(addMonths(currentPeriod, 1), plan.dueDay));
+    : dateKey(periodDate(nextDuePeriod, plan.dueDay));
   const remainingMs = oldestUnpaid ? Math.max(0, Date.parse(oldestUnpaid.graceEndsAt) - now.getTime()) : 0;
   const payments = ((ledger && ledger.payments) || [])
     .filter((payment) => payment && payment.zapId === zapId)
@@ -206,6 +225,8 @@ function describeBilling(zap, now = new Date(), ledger = {}) {
   const extensions = ((ledger && ledger.extensions) || [])
     .filter((extension) => extension && extension.zapId === zapId)
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+  const cancellations = [...cancelled.values()]
+    .sort((a, b) => Date.parse(b.cancelledAt) - Date.parse(a.cancelledAt));
 
   return {
     status,
@@ -217,7 +238,7 @@ function describeBilling(zap, now = new Date(), ledger = {}) {
     dueDay: plan.dueDay,
     dueDate: currentInvoice ? currentInvoice.dueDate : nextDueDate,
     graceDays: plan.graceDays,
-    graceEndsAt: oldestUnpaid ? oldestUnpaid.graceEndsAt : currentInvoice ? currentInvoice.graceEndsAt : null,
+    graceEndsAt: oldestUnpaid ? oldestUnpaid.graceEndsAt : currentInvoice && currentInvoice.status !== 'cancelled' ? currentInvoice.graceEndsAt : nextPending ? nextPending.graceEndsAt : null,
     nextDueDate,
     daysRemaining: oldestUnpaid ? Math.ceil(remainingMs / DAY_MS) : null,
     hoursRemaining: oldestUnpaid ? Math.ceil(remainingMs / (60 * 60 * 1000)) : null,
@@ -225,6 +246,7 @@ function describeBilling(zap, now = new Date(), ledger = {}) {
     currency: plan.currency,
     startMonth: plan.startMonth,
     paidMonths: Object.fromEntries([...paid].map((period) => [period, true])),
+    cancelledMonths: Object.fromEntries([...cancelled.keys()].map((period) => [period, true])),
     invoices,
     dueMonths,
     overdueMonths,
@@ -232,7 +254,8 @@ function describeBilling(zap, now = new Date(), ledger = {}) {
     arrearsAmountCents: dueMonths.reduce((total, invoice) => total + invoice.amountCents, 0),
     oldestUnpaidPeriod: oldestUnpaid ? oldestUnpaid.period : null,
     payments,
-    extensions
+    extensions,
+    cancellations
   };
 }
 

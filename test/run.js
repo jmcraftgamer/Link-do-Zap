@@ -27,6 +27,71 @@ function testAsync(name, fn) {
   pending.push({ name, fn });
 }
 
+test('whatsapp: erro de pareamento sobrevive sem cliente ativo', () => {
+  const manager = new WhatsAppManager(null);
+  manager.setPairingError('zap-pair', 'contexto perdido apos destroy');
+  assert.strictEqual(manager.getStatus('zap-pair').pairingError, 'contexto perdido apos destroy');
+  manager.clearPairingError('zap-pair');
+  assert.strictEqual(manager.getStatus('zap-pair').pairingError, null);
+});
+
+test('whatsapp: status expoe codigo e erro de pareamento', () => {
+  const manager = new WhatsAppManager(null);
+  manager.clients.set('zap-pair', {
+    client: {},
+    status: 'pairing_error',
+    qrCode: null,
+    pairingCode: null,
+    pairingError: 'contexto do WhatsApp perdido',
+    method: 'pairing'
+  });
+  const status = manager.getStatus('zap-pair');
+  assert.strictEqual(status.pairingCode, null);
+  assert.strictEqual(status.pairingError, 'contexto do WhatsApp perdido');
+  manager.clients.get('zap-pair').pairingCode = 'ABC123';
+  manager.clients.get('zap-pair').pairingError = null;
+  assert.strictEqual(manager.getStatus('zap-pair').pairingCode, 'ABC123');
+});
+
+testAsync('whatsapp: connectZap pairing nao reinicia sessao conectada', async () => {
+  const manager = new WhatsAppManager(null);
+  manager.saveCheckpointBeforeOperation = async () => {};
+  manager.disconnectZap = async () => { throw new Error('sessao conectada nao pode ser destruida'); };
+  manager.logToApp = () => {};
+  for (const status of ['ready', 'authenticated']) {
+    manager.clients.set('zap-pair', { client: {}, status, pairingCode: null });
+    const result = await manager.connectZap('zap-pair', '5511999999999', 'pairing');
+    assert.strictEqual(result.status, status);
+  }
+});
+
+test('whatsapp: falha antiga nao sobrescreve cliente ou codigo atual', () => {
+  const manager = new WhatsAppManager(null);
+  const oldClient = {};
+  const currentClient = {};
+  const current = { client: currentClient, status: 'connecting', pairingCode: null, pairingError: null };
+  manager.clients.set('zap-pair', current);
+  assert.strictEqual(manager._recordPairingError('zap-pair', oldClient, new Error('falha antiga')), false);
+  assert.strictEqual(manager.getStatus('zap-pair').pairingError, null);
+
+  current.status = 'waiting_pairing';
+  current.pairingCode = 'NOVO';
+  assert.strictEqual(manager._recordPairingError('zap-pair', currentClient, new Error('falha da renovacao')), false);
+  assert.strictEqual(manager.getStatus('zap-pair').pairingError, null);
+
+  for (const status of ['ready', 'authenticated']) {
+    current.status = status;
+    current.pairingCode = null;
+    assert.strictEqual(manager._recordPairingError('zap-pair', currentClient, new Error('falha tardia')), false);
+    assert.strictEqual(manager.getStatus('zap-pair').pairingError, null);
+  }
+
+  current.status = 'connecting';
+  assert.strictEqual(manager._recordPairingError('zap-pair', currentClient, new Error('falha real')), true);
+  manager.clients.delete('zap-pair');
+  assert.strictEqual(manager.getStatus('zap-pair').pairingError, 'falha real');
+});
+
 const TR = [{
   enabled: true,
   title: 'Dikassa Acai',

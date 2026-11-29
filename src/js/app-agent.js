@@ -12,6 +12,8 @@ const AIResponder = require('./ai-responder');
 
 const MAX_STEPS = 8;
 const MAX_HISTORY = 16;
+const PAIRING_WAIT_MS = 60000;
+const PAIRING_POLL_MS = 1000;
 
 class AppAgent {
   constructor(deps) {
@@ -30,6 +32,8 @@ class AppAgent {
     this.requestServerPairing = deps.requestServerPairing;
     this.getServerPairingCodes = deps.getServerPairingCodes;
     this.isServerMode = deps.isServerMode;
+    this.pairingWaitMs = Number.isFinite(Number(deps.pairingWaitMs)) ? Number(deps.pairingWaitMs) : PAIRING_WAIT_MS;
+    this.pairingPollMs = Number.isFinite(Number(deps.pairingPollMs)) ? Number(deps.pairingPollMs) : PAIRING_POLL_MS;
     this.log = deps.log || function () {};
   }
 
@@ -592,45 +596,87 @@ Regras:
         if (phone.replace(/\D/g, '').length < 10) {
           return { ok: false, error: `O Zap ${z.name} nao tem telefone valido. Cadastre o telefone do Zap primeiro.` };
         }
+        let initialStatus = null;
+        try {
+          initialStatus = this.whatsapp && this.whatsapp.getStatus
+            ? this.whatsapp.getStatus(String(z.id))
+            : null;
+        } catch (_) {}
+        if (initialStatus && (initialStatus.status === 'ready' || initialStatus.status === 'authenticated')) {
+          return { ok: true, zap: z.name, status: initialStatus.status, mensagem: `O Zap ${z.name} ja esta conectado; nao e necessario digitar outro codigo.` };
+        }
+        const previousPairingCode = initialStatus ? (initialStatus.pairingCode || '') : '';
+        let requestedAt = Date.now();
         try {
           const req = await this.requestServerPairing(String(z.id), phone);
           if (req && req.ok === false) return { ok: false, error: req.error || 'Falha ao pedir o codigo.' };
+          if (req && Number.isFinite(Number(req.requestedAt))) requestedAt = Number(req.requestedAt);
         } catch (e) {
           return { ok: false, error: 'Nao consegui pedir o codigo: ' + (e && e.message ? e.message : e) };
         }
-        const deadline = Date.now() + 30000;
+        const deadline = Date.now() + this.pairingWaitMs;
+        let lastStatus = 'desconhecido';
+        let lastError = '';
         while (Date.now() < deadline) {
           try {
             if (this.getServerPairingCodes) {
               const codes = await this.getServerPairingCodes();
               const entry = (codes && codes.codes) || codes || {};
               const mine = entry[String(z.id)];
-              if (mine && (mine.code || mine.status === 'done' || mine.status === 'erro')) {
+              const mineTs = Date.parse(mine && mine.ts);
+              const mineFresh = mine && (!mine.ts || (Number.isFinite(mineTs) && mineTs >= requestedAt));
+              if (mineFresh && mine.code) {
                 return {
-                  ok: !!mine.code,
+                  ok: true,
                   zap: z.name,
                   codigo: mine.code,
                   status: mine.status,
                   dica: 'No celular do Zap: WhatsApp > Aparelhos conectados > Conectar aparelho > digite o codigo.'
                 };
               }
-            }
-            if (this.whatsapp && this.whatsapp.getStatus) {
-              const st = this.whatsapp.getStatus(String(z.id));
-              if (st && st.pairingCode) {
-                return {
-                  ok: true,
-                  zap: z.name,
-                  codigo: st.pairingCode,
-                  status: st.status,
-                  dica: 'No celular do Zap: WhatsApp > Aparelhos conectados > Conectar aparelho > digite o codigo.'
-                };
+              if (mineFresh && mine.status === 'erro') {
+                return { ok: false, error: `Falha ao gerar o codigo do Zap ${z.name}: ${mine.error || mine.motivo || 'motivo nao informado'}` };
+              }
+              if (mineFresh && mine.status === 'done') {
+                return { ok: false, error: `O pareamento do Zap ${z.name} finalizou, mas nenhum codigo foi publicado.` };
               }
             }
           } catch (_) {}
-          await new Promise(r => setTimeout(r, 2500));
+          try {
+            if (this.whatsapp && this.whatsapp.getStatus) {
+              const st = this.whatsapp.getStatus(String(z.id));
+              if (st) {
+                lastStatus = st.status || lastStatus;
+                lastError = st.pairingError || lastError;
+                if (st.pairingCode && st.pairingCode !== previousPairingCode) {
+                  return {
+                    ok: true,
+                    zap: z.name,
+                    codigo: st.pairingCode,
+                    status: st.status,
+                    dica: 'No celular do Zap: WhatsApp > Aparelhos conectados > Conectar aparelho > digite o codigo.'
+                  };
+                }
+                if (st.status === 'ready' || st.status === 'authenticated') {
+                  return { ok: true, zap: z.name, status: st.status, mensagem: `O Zap ${z.name} ja esta conectado; nao e necessario digitar outro codigo.` };
+                }
+                if (st.pairingError || st.status === 'pairing_error') {
+                  return { ok: false, error: `Falha ao gerar o codigo do Zap ${z.name}: ${st.pairingError || 'motivo nao informado'}` };
+                }
+              }
+            }
+          } catch (_) {}
+          await new Promise(r => setTimeout(r, this.pairingPollMs));
         }
-        return { ok: false, error: `O codigo do Zap ${z.name} ainda nao foi gerado (aguardei 30s). Tente de novo em instantes.` };
+        const seconds = Math.round(this.pairingWaitMs / 1000);
+        return {
+          ok: true,
+          pending: true,
+          zap: z.name,
+          status: lastStatus,
+          motivo: lastError || undefined,
+          mensagem: `O pedido foi aceito, mas o codigo do Zap ${z.name} ainda esta sendo gerado apos ${seconds}s. Estado: ${lastStatus}.${lastError ? ` Motivo: ${lastError}.` : ''} Acompanhe na tela de conexao do Zap.`
+        };
       }
     };
   }
@@ -679,7 +725,7 @@ Regras:
         this.log('warn', `Agente: falha em ${entry.provider.name}/${entry.model.id}: ${e.message}`);
       }
     }
-    throw new Error('A IA nao respondeu agora. Ultimo erro: ' + (lastErr ? lastErr.message : 'desconhecido'));
+    throw new Error('A IA não respondeu agora. Último erro: ' + (lastErr ? lastErr.message : 'desconhecido'));
   }
 
   // ----------------------------------------------------------
@@ -736,7 +782,7 @@ Regras:
     }
 
     return {
-      reply: 'Fiz varias acoes em sequencia e parei aqui para nao entrar em loop. Me diga o que fazer em seguida.',
+      reply: 'Fiz várias ações em sequência e parei aqui para não entrar em um ciclo. Me diga o que fazer em seguida.',
       steps
     };
   }

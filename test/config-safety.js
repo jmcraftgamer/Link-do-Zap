@@ -63,9 +63,10 @@ function testAsync(name, fn) { pending.push({ name, fn }); }
     constructor() { throw new Error('janela nao deveria ser criada em headless'); }
   }
   class FakeWhatsAppManager {
-    constructor() { this.clients = new Map(); this.connects = []; }
+    constructor() { this.clients = new Map(); this.connects = []; this.connectResult = { status: 'connecting' }; this.pairingErrors = new Map(); FakeWhatsAppManager.lastInstance = this; }
+    setPairingError(id, error) { this.pairingErrors.set(String(id), error); }
     setOnMessageCallback() {}
-    async connectZap(id, phone, method) { this.connects.push({ id, method }); }
+    async connectZap(id, phone, method) { this.connects.push({ id, method }); return this.connectResult; }
     getStatus() { return { status: 'disconnected' }; }
     getSystemHealth() { return { ok: true, zaps: [] }; }
     listConnectionStates() { return []; }
@@ -163,6 +164,15 @@ function testAsync(name, fn) { pending.push({ name, fn }); }
     assert.strictEqual(extension.ok, true, extension.error);
     assert.strictEqual(extension.extension.days, 5);
 
+    const cancelled = handlers.get('billing-cancel')({}, 'z1', currentMonth, 'isencao de teste');
+    assert.strictEqual(cancelled.ok, true, cancelled.error);
+    const cancelledInvoice = cancelled.billing.invoices.find((invoice) => invoice.period === currentMonth);
+    assert.strictEqual(cancelledInvoice.status, 'cancelled');
+    assert.strictEqual(cancelledInvoice.payable, false);
+    assert.strictEqual(handlers.get('billing-cancel')({}, 'z1', currentMonth).alreadyCancelled, true);
+    assert.strictEqual(handlers.get('billing-pay')({}, 'z1', currentMonth, signature).ok, false);
+    assert.strictEqual(handlers.get('billing-extend')({}, 'z1', currentMonth, 5).ok, false);
+
     const disabled = billingSave({}, 'z1', { enabled: false });
     assert.strictEqual(disabled.ok, true, disabled.error);
     assert.strictEqual(handlers.get('billing-overview')().subscriptions.length, 0);
@@ -170,6 +180,165 @@ function testAsync(name, fn) { pending.push({ name, fn }); }
     const enabled = billingSave({}, 'z1', { enabled: true });
     assert.strictEqual(enabled.ok, true, enabled.error);
     assert.strictEqual(handlers.get('billing-overview')().subscriptions[0].billing.payments.length, 1);
+  });
+
+  test('config: atividade diaria conta apenas respostas da IA do Zap no dia atual', () => {
+    const handler = handlers.get('message-activity');
+    assert.ok(handler, 'handler message-activity nao registrado');
+    const store = mainMod.getRuntime().getConversationStore();
+    const now = new Date();
+    const todayAt = (hour, minute) => new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour, minute).getTime();
+    const yesterdayAt = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 23, 50).getTime();
+    store.append('activity-test', 'chat-1', 'assistant', 'Resposta 1', todayAt(9, 17));
+    store.append('activity-test', 'chat-1', 'assistant', 'Resposta 2', todayAt(9, 42));
+    store.append('activity-test', 'chat-1', 'user', 'Pergunta', todayAt(10, 0));
+    store.append('activity-test', 'chat-1', 'assistant', 'Ontem', yesterdayAt);
+    store.append('outro-zap', 'chat-2', 'assistant', 'Outro Zap', todayAt(9, 30));
+    const result = handler({}, 'activity-test');
+    assert.strictEqual(result.ok, true);
+    assert.strictEqual(result.hourly.length, 24);
+    assert.strictEqual(result.hourly[9], 2);
+    assert.strictEqual(result.hourly[10], 0);
+    assert.strictEqual(result.hourly.reduce((sum, value) => sum + value, 0), 2);
+  });
+
+  testAsync('config: teste de provedor envia messages como array e nao a chave', async () => {
+    const saved = handlers.get('save-provider')({}, 'provider-test', {
+      name: 'Provedor Teste',
+      type: 'openai',
+      baseUrl: 'https://exemplo.com/v1',
+      apiKey: 'chave-de-teste',
+      models: [{ id: 'modelo-teste' }]
+    });
+    assert.ok(saved && saved.id === 'provider-test');
+    const realFetch = global.fetch;
+    let body = null;
+    global.fetch = async (_url, options) => {
+      body = JSON.parse(options.body);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ choices: [{ message: { content: 'Conexao funcionando.' }, finish_reason: 'stop' }] })
+      };
+    };
+    try {
+      const result = await handlers.get('test-provider-model')({}, { providerId: 'provider-test', modelId: 'modelo-teste' });
+      assert.strictEqual(result.ok, true);
+      assert.strictEqual(result.text, 'Conexao funcionando.');
+      assert.ok(Array.isArray(body.messages), 'messages deveria ser um array');
+      assert.strictEqual(body.messages[0].role, 'system');
+      assert.strictEqual(body.messages[1].role, 'user');
+      assert.ok(!JSON.stringify(body.messages).includes('chave-de-teste'), 'chave foi enviada como messages');
+
+      handlers.get('save-provider')({}, 'provider-google-test', {
+        name: 'Google Teste',
+        type: 'google',
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+        apiKey: 'chave-google-teste',
+        models: [{ id: 'gemini-teste' }]
+      });
+      global.fetch = async (_url, options) => {
+        body = JSON.parse(options.body);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ candidates: [{ content: { parts: [{ text: 'Conexao funcionando.' }] }, finishReason: 'STOP' }] })
+        };
+      };
+      const googleResult = await handlers.get('test-provider-model')({}, { providerId: 'provider-google-test', modelId: 'gemini-teste' });
+      assert.strictEqual(googleResult.ok, true);
+      assert.strictEqual(googleResult.text, 'Conexao funcionando.');
+      assert.ok(Array.isArray(body.contents), 'contents do Google deveria ser um array');
+      assert.strictEqual(body.contents.length, 1);
+      assert.ok(!JSON.stringify(body).includes('chave-google-teste'), 'chave do Google foi enviada no payload');
+    } finally {
+      global.fetch = realFetch;
+    }
+  });
+
+  testAsync('config: teste de provedor aceita modelo de rascunho sem gravar', async () => {
+    const realFetch = global.fetch;
+    let requestUrl = '';
+    let body = null;
+    global.fetch = async (url, options) => {
+      requestUrl = String(url);
+      body = JSON.parse(options.body);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ choices: [{ message: { content: 'Conexao funcionando.' }, finish_reason: 'stop' }] })
+      };
+    };
+    try {
+      const result = await handlers.get('test-provider-model')({}, {
+        providerId: 'rascunho',
+        modelId: 'modelo-rascunho',
+        provider: {
+          name: 'Provedor Rascunho',
+          type: 'openai',
+          baseUrl: 'https://rascunho.exemplo.com/v1',
+          apiKey: 'chave-rascunho',
+          models: [{ id: 'modelo-rascunho', name: 'Modelo rascunho' }]
+        },
+        model: { id: 'modelo-rascunho', name: 'Modelo rascunho' }
+      });
+      assert.strictEqual(result.ok, true);
+      assert.strictEqual(result.text, 'Conexao funcionando.');
+      assert.ok(requestUrl.startsWith('https://rascunho.exemplo.com/v1/chat/completions'));
+      assert.strictEqual(body.model, 'modelo-rascunho');
+      assert.strictEqual(body.messages[1].content, 'Diga apenas: conexao funcionando.');
+      const savedProviders = JSON.parse(fs.readFileSync(path.join(dataDir, 'providers.json'), 'utf8'));
+      assert.strictEqual(savedProviders.some((provider) => provider.id === 'rascunho'), false);
+    } finally {
+      global.fetch = realFetch;
+    }
+  });
+
+  testAsync('config: painel trata audio invalido como transcricao vazia', async () => {
+    const transcribe = handlers.get('auto-msg-transcribe');
+    const result = await transcribe({}, {
+      data: Buffer.from('bytes que nao sao audio').toString('base64'),
+      mimetype: 'audio/ogg'
+    }, 'painel');
+    assert.strictEqual(result, '');
+  });
+
+  testAsync('config: pedido de pareamento nao esconde bloqueio ou suspensao', async () => {
+    const connect = handlers.get('server-connect-zap');
+    const manager = FakeWhatsAppManager.lastInstance;
+    const cases = [
+      [{ status: 'readonly', error: 'zap gerenciado pelo servidor' }, /gerenciado pelo servidor/],
+      [{ status: 'blocked', error: 'zap bloqueado' }, /bloqueado/],
+      [{ status: 'billing_suspended', error: 'atrasado' }, /suspenso por faturamento/],
+      [{ status: 'error', error: 'contexto perdido' }, /contexto perdido/],
+      [false, /nao ficou pronto/]
+    ];
+    for (const [connectResult, expected] of cases) {
+      manager.connectResult = connectResult;
+      const result = await connect({}, 'z1', '5511999999999');
+      assert.strictEqual(result.ok, false);
+      assert.match(result.error, expected);
+    }
+    assert.strictEqual(manager.pairingErrors.get('z1'), 'contexto perdido');
+
+    manager.connectResult = Promise.reject(new Error('falha rejeitada imediata'));
+    const rejected = await connect({}, 'z1', '5511999999999');
+    assert.strictEqual(rejected.ok, false);
+    assert.match(rejected.error, /falha rejeitada imediata/);
+    assert.strictEqual(manager.pairingErrors.get('z1'), 'falha rejeitada imediata');
+  });
+
+  testAsync('config: pedido de pareamento nao bloqueia esperando inicializacao', async () => {
+    const manager = FakeWhatsAppManager.lastInstance;
+    let finishConnection;
+    manager.connectResult = new Promise((resolve) => { finishConnection = resolve; });
+    const started = Date.now();
+    const result = await handlers.get('server-connect-zap')({}, 'z1', '5511999999999');
+    assert.strictEqual(result.ok, true);
+    assert.ok(Date.now() - started < 7000, 'pedido demorou demais para responder');
+    finishConnection({ status: 'error', error: 'falha tardia real' });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.strictEqual(manager.pairingErrors.get('z1'), 'falha tardia real');
   });
 
   test('config: lista vazia confirmada grava marcador explicito', () => {

@@ -1243,7 +1243,7 @@ async function sendErrorToWhatsApp(zapId, chatId, msg) {
     await whatsappManager.sendMessage(String(zapId), chatId, msg, { source: 'ai' });
     sendLog(zapId, 'warning', 'Mensagem de erro enviada ao contato');
   } catch (e) {
-    sendLog(zapId, 'error', `Nao foi possivel enviar mensagem de erro: ${e.message}`);
+    sendLog(zapId, 'error', `Não foi possível enviar mensagem de erro: ${e.message}`);
   }
 }
 
@@ -1275,7 +1275,7 @@ async function transcribeAudio(audio, providersData, zapId, apiKeySelections) {
   // Fallback: try OpenAI whisper via any provider that has key
   const anyProvider = (providersData || []).find(p => p.apiKey || (Array.isArray(p.apiKeys) && p.apiKeys[0]));
   if (!anyProvider) throw new Error('Nenhum provedor com chave para transcrever audio');
-  throw new Error('Transcricao de audio nao configurada');
+  throw new Error('Transcrição de áudio não configurada');
 }
 
 // ------------------------------------------------------------
@@ -1421,7 +1421,7 @@ function startStatusServer() {
         if (!zap) return { status: 404, ok: false, error: 'zap nao configurado (nao consta no zaps.json)' };
         if (!whatsappManager) return { status: 503, ok: false, error: 'gerenciador do WhatsApp indisponivel' };
         const phone = String((opts && opts.phone) || zap.phone || '').replace(/\D/g, '');
-        if (!phone) return { status: 400, ok: false, error: 'informe o numero do celular (campo "phone")' };
+        if (!phone) return { status: 400, ok: false, error: 'informe o número do celular (campo "phone")' };
         Promise.resolve(whatsappManager.connectZap(String(zapId), phone, 'pairing'))
           .catch((e) => console.error(`[HTTP] connectZap(${zapId}) falhou: ${e.message}`));
         return { status: 202, ok: true, message: 'codigo de pareamento solicitado - acompanhe o status da pagina' };
@@ -2006,7 +2006,7 @@ async function autoMsgChat(payload) {
     : [];
 
   if (!modelsToTry.length) {
-    const reply = 'Nenhum provedor de IA configurado. Configure em Provedores antes de usar a Mensagem Automatica.';
+    const reply = 'Nenhum provedor de IA configurado. Configure em Provedores antes de usar a Mensagem Automática.';
     autoMessage.addLog('error', reply);
     autoMessage.pushChat('agent', reply);
     autoMessage.save();
@@ -2059,7 +2059,7 @@ async function autoMsgChat(payload) {
     if (!reply) reply = 'Pedido entendido.';
   } else {
     autoMessage.addLog('warning', `IA nao respondeu em JSON valido (${lastErr || 'desconhecido'}) - pedido NAO executado`);
-    reply = (raw || '').trim() || 'Nao consegui processar seu pedido. Pode reformular?';
+    reply = (raw || '').trim() || 'Não consegui processar seu pedido. Pode reformular?';
   }
 
   autoMessage.addLog('ai', `IA: ${previewText(reply)}`);
@@ -2074,7 +2074,7 @@ async function autoMsgChat(payload) {
     // espera o primeiro envio concluir para o followup refletir o resultado real
     await autoMessage.waitForFirstOutcome(15000);
   } else if (actions.length) {
-    autoMessage.addLog('info', `Acoes: ${result.notes.join(' | ')}`);
+    autoMessage.addLog('info', `Ações: ${result.notes.join(' | ')}`);
   }
   autoMessage.save();
   autoMessage.emitUpdate();
@@ -2085,13 +2085,13 @@ async function autoMsgChat(payload) {
     const failedDelta = Math.max(0, (after.failed || 0) - (countsBefore.failed || 0));
     // O resultado REAL manda: a IA nao pode prometer "enviei" sem ter enviado
     if (failedDelta && !sentDelta) {
-      followup = `Tentei enviar mas ${failedDelta} mensagem(ns) falharam (detalhes no historico). Quer que eu tente de novo?`;
+      followup = `Tentei enviar, mas ${autoMsgCount(failedDelta, 'mensagem falhou', 'mensagens falharam')} (detalhes no histórico). Quer que eu tente de novo?`;
     } else if (sentDelta && failedDelta) {
-      followup = `Acabei de enviar ${sentDelta} mensagem(ns), com ${failedDelta} falha(s). Mais alguma coisa?`;
+      followup = `Acabei de enviar ${autoMsgCount(sentDelta, 'mensagem', 'mensagens')}, com ${autoMsgCount(failedDelta, 'falha', 'falhas')}. Mais alguma coisa?`;
     } else if (sentDelta) {
       followup = `Acabei de enviar ${sentDelta === 1 ? 'a mensagem' : sentDelta + ' mensagens'}. Mais alguma coisa?`;
     } else if (result.scheduled > 0) {
-      followup = `Coloquei ${result.scheduled} mensagem(ns) na fila com intervalo de 5 minutos - o primeiro resultado aparece aqui em instantes.`;
+      followup = `Coloquei ${autoMsgCount(result.scheduled, 'mensagem na fila', 'mensagens na fila')} com intervalo de 5 minutos — o primeiro resultado aparece aqui em instantes.`;
     } else if (!followup) {
       followup = autoMsgFollowup(result, countsBefore, after);
     }
@@ -2106,13 +2106,18 @@ async function autoMsgChat(payload) {
 }
 
 // Followup automatico quando a IA nao informou o resultado
+function autoMsgCount(value, singular, plural) {
+  const count = Number(value) || 0;
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
 function autoMsgFollowup(result, before, after) {
   const sent = Math.max(0, (after && after.sent || 0) - (before && before.sent || 0));
   const failed = Math.max(0, (after && after.failed || 0) - (before && before.failed || 0));
-  if (failed && !sent) return `Tentei enviar mas ${failed} mensagem(ns) falharam. Quer que eu tente de novo?`;
-  if (sent && failed) return `Acabei de enviar ${sent} mensagem(ns), com ${failed} falha(s). Mais alguma coisa?`;
+  if (failed && !sent) return `Tentei enviar, mas ${autoMsgCount(failed, 'mensagem falhou', 'mensagens falharam')}. Quer que eu tente de novo?`;
+  if (sent && failed) return `Acabei de enviar ${autoMsgCount(sent, 'mensagem', 'mensagens')}, com ${autoMsgCount(failed, 'falha', 'falhas')}. Mais alguma coisa?`;
   if (sent) return `Acabei de enviar ${sent === 1 ? 'a mensagem' : sent + ' mensagens'}. Mais alguma coisa?`;
-  if (result && result.scheduled > 0) return `Deixei ${result.scheduled} mensagem(ns) na fila com intervalo de 5 minutos. Mais alguma coisa?`;
+  if (result && result.scheduled > 0) return `Deixei ${autoMsgCount(result.scheduled, 'mensagem na fila', 'mensagens na fila')} com intervalo de 5 minutos. Mais alguma coisa?`;
   return 'Pedido executado. Mais alguma coisa?';
 }
 
@@ -2503,7 +2508,7 @@ handle('whatsapp-status', (e, zapId) => {
 handle('pick-zap-icon', async () => {
   try {
     const res = await dialog.showOpenDialog(mainWindow, {
-      title: 'Escolher icone do Zap',
+      title: 'Escolher ícone do Zap',
       properties: ['openFile'],
       filters: [{ name: 'Imagens', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] }]
     });
@@ -2511,7 +2516,7 @@ handle('pick-zap-icon', async () => {
       return { ok: false, canceled: true };
     }
     const img = nativeImage.createFromPath(res.filePaths[0]);
-    if (img.isEmpty()) return { ok: false, error: 'arquivo de imagem invalido' };
+    if (img.isEmpty()) return { ok: false, error: 'arquivo de imagem inválido' };
     const size = img.getSize();
     const max = 128;
     const scale = Math.min(1, max / Math.max(size.width || 1, size.height || 1));
@@ -2533,6 +2538,24 @@ handle('whatsapp-send', async (e, zapId, phone, text, chatId) => {
 });
 handle('whatsapp-conversations', (e, zapId) => whatsappManager.getConversations(String(zapId)));
 handle('whatsapp-messages', (e, zapId, chatId) => whatsappManager.getMessages(String(zapId), chatId));
+handle('message-activity', (e, zapId) => {
+  const now = new Date();
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
+  const hourly = new Array(24).fill(0);
+  const store = initConversationStore();
+  const zapKey = String(zapId || '');
+  for (const conversation of store.conversations) {
+    if (String(conversation.zapId) !== zapKey) continue;
+    for (const message of (conversation.messages || [])) {
+      const at = Number(message.at || 0);
+      if (message.role !== 'assistant' || at < start || at >= end) continue;
+      hourly[new Date(at).getHours()]++;
+    }
+  }
+  const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  return { ok: true, day, hourly };
+});
 handle('whatsapp-chat-history', async (e, zapId, chatId, limit) => {
   try {
     return await whatsappManager.fetchChatHistory(String(zapId), chatId, limit);
@@ -2583,15 +2606,15 @@ handle('auto-msg-note', (e, payload) => {
 });
 handle('auto-msg-transcribe', async (e, audio, zapId) => {
   const zid = String(zapId || '');
-  const stt = getLocalSttForZap(zid);
-  if (stt) {
-    const raw = audio && typeof audio === 'object' ? audio : {};
-    let buffer = Buffer.alloc(0);
-    try {
-      if (raw.data) buffer = Buffer.from(String(raw.data).replace(/^data:[^,]*,/, ''), 'base64');
-      else if (raw.buffer) buffer = Buffer.isBuffer(raw.buffer) ? raw.buffer : Buffer.from(raw.buffer);
-    } catch (_) {}
-    try {
+  try {
+    const stt = getLocalSttForZap(zid);
+    if (stt) {
+      const raw = audio && typeof audio === 'object' ? audio : {};
+      let buffer = Buffer.alloc(0);
+      try {
+        if (raw.data) buffer = Buffer.from(String(raw.data).replace(/^data:[^,]*,/, ''), 'base64');
+        else if (raw.buffer) buffer = Buffer.isBuffer(raw.buffer) ? raw.buffer : Buffer.from(raw.buffer);
+      } catch (_) {}
       const res = await stt.manager.transcribe({
         buffer,
         mimetype: raw.mimetype || raw.mime || 'audio/ogg',
@@ -2600,15 +2623,15 @@ handle('auto-msg-transcribe', async (e, audio, zapId) => {
         msgId: `auto-${Date.now()}`
       });
       return res.text;
-    } catch (err) {
-      if (!err.defer) throw err;
-      sttLog('warning', 'transcricao do painel adiada: motor local indisponivel');
-      throw err;
     }
+    const providersData = loadProvidersData();
+    const zap = loadZapsData().find(z => String(z.id) === zid);
+    return await transcribeAudio(audio, providersData, zid, zap ? zap.apiKeySelections : null);
+  } catch (err) {
+    if (!err.defer && ['empty', 'corrupt', 'limit', 'unsupported'].includes(err.kind)) return '';
+    if (err.defer) sttLog('warning', 'transcricao do painel adiada: motor local indisponivel');
+    throw err;
   }
-  const providersData = loadProvidersData();
-  const zap = loadZapsData().find(z => String(z.id) === zid);
-  return await transcribeAudio(audio, providersData, zid, zap ? zap.apiKeySelections : null);
 });
 
 // Diagnostico do servico de transcricao (consumido pelo /server/status e pelo
@@ -2625,7 +2648,7 @@ handle('stt-status', () => {
 // IPC - Agente IA do Dashboard (controla o app)
 // ------------------------------------------------------------
 handle('agent-chat', async (e, payload) => {
-  if (!appAgent) return { reply: 'Agente ainda nao inicializado. Reinicie o app.', steps: [] };
+  if (!appAgent) return { reply: 'Agente ainda não inicializado. Reinicie o aplicativo.', steps: [] };
   try {
     return await appAgent.run(payload || {});
   } catch (err) {
@@ -2645,7 +2668,7 @@ handle('billing-check', (e, zapId) => checkBillingActive(String(zapId)));
 handle('billing-detail', (e, zapId) => {
   try {
     const billing = describeBillingForZap(zapId);
-    if (!billing) throw new Error('Zap nao encontrado');
+    if (!billing) throw new Error('Zap não encontrado');
     return { ok: true, ...billing };
   } catch (err) {
     return { ok: false, error: err.message || String(err) };
@@ -2685,13 +2708,14 @@ handle('billing-pay', (e, zapId, period, signature) => {
     const id = String(zapId || '').trim();
     const zaps = loadZapsData();
     const zap = zaps.find((item) => String(item.id) === id);
-    if (!zap) throw new Error('Zap nao encontrado');
+    if (!zap) throw new Error('Zap não encontrado');
     const billing = billingCore.describeBilling(zap, new Date(), getBillingStore().snapshot());
     if (!billing.enabled) throw new Error('assinatura desativada');
     const invoice = billing.invoices.find((item) => item.period === period);
-    if (!invoice) throw new Error('fatura nao encontrada');
+    if (!invoice) throw new Error('fatura não encontrada');
     if (invoice.paid) return { ok: true, alreadyPaid: true, billing: describeBillingForZap(id) };
-    if (!invoice.payable) throw new Error('o pagamento so pode ser confirmado a partir de 5 dias antes do vencimento');
+    if (invoice.cancelled) throw new Error('fatura cancelada');
+    if (!invoice.payable) throw new Error('o pagamento só pode ser confirmado a partir de 5 dias antes do vencimento');
     const result = getBillingStore().appendPayment({
       zapId: id,
       period: invoice.period,
@@ -2713,11 +2737,11 @@ handle('billing-extend', (e, zapId, period, days, reason, requestId) => {
     if (!Number.isInteger(amount) || amount < 1 || amount > 365) throw new Error('a prorrogacao deve ter entre 1 e 365 dias');
     const zaps = loadZapsData();
     const zap = zaps.find((item) => String(item.id) === id);
-    if (!zap) throw new Error('Zap nao encontrado');
+    if (!zap) throw new Error('Zap não encontrado');
     const billing = billingCore.describeBilling(zap, new Date(), getBillingStore().snapshot());
     if (!billing.enabled) throw new Error('assinatura desativada');
     const invoice = billing.invoices.find((item) => item.period === period);
-    if (!invoice || invoice.paid) throw new Error(invoice ? 'fatura ja paga' : 'fatura nao encontrada');
+    if (!invoice || invoice.paid || invoice.cancelled) throw new Error(invoice && invoice.paid ? 'fatura já paga' : invoice && invoice.cancelled ? 'fatura cancelada' : 'fatura não encontrada');
     const previousGraceEndsAt = Date.parse(invoice.graceEndsAt);
     const newGraceEndsAt = new Date(previousGraceEndsAt + amount * billingCore.DAY_MS).toISOString();
     const extension = getBillingStore().appendExtension({
@@ -2735,12 +2759,37 @@ handle('billing-extend', (e, zapId, period, days, reason, requestId) => {
     return { ok: false, error: err.message || String(err) };
   }
 });
+handle('billing-cancel', (e, zapId, period, reason) => {
+  try {
+    const id = String(zapId || '').trim();
+    const zaps = loadZapsData();
+    const zap = zaps.find((item) => String(item.id) === id);
+    if (!zap) throw new Error('Zap não encontrado');
+    const billing = billingCore.describeBilling(zap, new Date(), getBillingStore().snapshot());
+    if (!billing.enabled) throw new Error('assinatura desativada');
+    const invoice = billing.invoices.find((item) => item.period === period);
+    if (!invoice) throw new Error('fatura não encontrada');
+    if (invoice.paid) throw new Error('fatura já paga');
+    if (invoice.cancelled) return { ok: true, alreadyCancelled: true, cancellation: invoice.cancellation, billing: describeBillingForZap(id) };
+    const result = getBillingStore().appendCancellation({
+      zapId: id,
+      period: invoice.period,
+      amountCents: invoice.amountCents,
+      currency: invoice.currency,
+      reason: String(reason || '').trim()
+    });
+    invalidateBillingAccess(id);
+    return { ok: true, cancellation: result.cancellation, duplicate: result.duplicate, billing: describeBillingForZap(id) };
+  } catch (err) {
+    return { ok: false, error: err.message || String(err) };
+  }
+});
 handle('billing-save', (e, zapId, data) => {
   try {
     const id = String(zapId || '').trim();
     const zaps = loadZapsData();
     const zap = zaps.find((item) => String(item.id) === id);
-    if (!zap) throw new Error('Zap nao encontrado');
+    if (!zap) throw new Error('Zap não encontrado');
     const now = new Date();
     const existing = billingCore.resolveBillingPlan(zap, now) || {};
     const patch = data && typeof data === 'object' && !Array.isArray(data) ? data : {};
@@ -2904,10 +2953,14 @@ handle('discover-provider-models', async (e, data) => {
 
 handle('test-provider-model', async (e, data) => {
   const input = data && typeof data === 'object' ? data : {};
-  const provider = loadProvidersData().find((item) => String(item.id) === String(input.providerId || ''));
-  const modelId = String(input.modelId || '').trim();
-  if (!provider || !modelId || !(provider.models || []).some((model) => model.id === modelId)) {
-    throw new Error('provedor ou modelo nao encontrado');
+  const storedProvider = loadProvidersData().find((item) => String(item.id) === String(input.providerId || ''));
+  const provider = input.provider && typeof input.provider === 'object' ? input.provider : storedProvider;
+  const models = provider && Array.isArray(provider.models) ? provider.models : [];
+  const requestedModelId = String(input.modelId || (typeof input.model === 'string' ? input.model : '') || '').trim();
+  const model = input.model && typeof input.model === 'object' ? input.model : models.find((item) => item.id === requestedModelId);
+  const modelId = String((model && model.id) || requestedModelId || '').trim();
+  if (!provider || !model || !modelId) {
+    throw new Error('Provedor ou modelo não encontrado. Salve o provedor ou envie o rascunho completo para o teste.');
   }
   const keys = Array.isArray(provider.apiKeys) && provider.apiKeys.length
     ? provider.apiKeys
@@ -2917,8 +2970,7 @@ handle('test-provider-model', async (e, data) => {
   const responder = aiResponder || new AIResponder();
   const text = await responder.callAI(
     { ...provider, apiKey },
-    { id: modelId },
-    apiKey,
+    { ...model, id: modelId },
     [
       { role: 'system', content: 'Responda em portugues, em uma frase curta, confirmando que a conexao funcionou.' },
       { role: 'user', content: 'Diga apenas: conexao funcionando.' }
@@ -3050,7 +3102,7 @@ function normalizeRemoteUrl(raw) {
   const value = String(raw || '').trim().replace(/\/+$/, '');
   if (!value) throw new Error('informe o endereco do servidor');
   let parsed;
-  try { parsed = new URL(value); } catch (_) { throw new Error('endereco invalido'); }
+  try { parsed = new URL(value); } catch (_) { throw new Error('endereço inválido'); }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('use http:// ou https://');
   }
@@ -3096,7 +3148,7 @@ handle('remote-config-test', async (e, url) => {
 handle('remote-config-save', (e, data) => {
   try {
     if (isServerRole()) {
-      return { ok: false, error: 'Este processo e o servidor: ele nao pode virar cliente de outro servidor.' };
+      return { ok: false, error: 'Este processo é o servidor: ele não pode virar cliente de outro servidor.' };
     }
     const url = normalizeRemoteUrl(data && data.url);
     const cfg = {
@@ -3134,7 +3186,7 @@ handle('server-config-pick', async () => {
     }
     const dir = path.resolve(res.filePaths[0]);
     if (!looksLikeGitRepo(dir)) {
-      return { ok: false, error: 'Essa pasta nao e um clone do repositorio de dados (nao tem .git).' };
+      return { ok: false, error: 'Essa pasta não é um clone do repositório de dados (não tem .git).' };
     }
     const previous = loadServerRepoConfig() || {};
     saveServerRepoConfig({
@@ -3164,7 +3216,7 @@ handle('server-config-clone', async (e, payload) => {
     } else {
       if (fs.existsSync(dest)) {
         const entries = fs.readdirSync(dest);
-        if (entries.length) return { ok: false, error: `A pasta ${dest} ja existe e nao esta vazia.` };
+        if (entries.length) return { ok: false, error: `A pasta ${dest} já existe e não está vazia.` };
       }
       fs.mkdirSync(dest, { recursive: true });
       const cloneUrl = serverRepoUrlWithToken(repoUrl, token);
@@ -3284,8 +3336,9 @@ handle('server-current-qr', async (e, zapId) => {
 async function requestServerPairing(zapId, phone) {
   const id = String(zapId || '');
   const cleanPhone = String(phone || '').replace(/\D/g, '');
-  if (!id) return { ok: false, error: 'zap invalido' };
-  if (!cleanPhone) return { ok: false, error: 'informe o numero do celular' };
+  if (!id) return { ok: false, error: 'Zap inválido' };
+  if (!cleanPhone) return { ok: false, error: 'informe o número do celular' };
+  const requestedAt = Date.now();
   try {
     const zaps = loadZapsData();
     const z = Array.isArray(zaps) ? zaps.find((x) => String(x.id) === id) : null;
@@ -3304,7 +3357,7 @@ async function requestServerPairing(zapId, phone) {
         const raw = JSON.parse(fs.readFileSync(reqPath, 'utf8'));
         if (raw && typeof raw === 'object' && !Array.isArray(raw)) reqs = raw;
       } catch (_) {}
-      reqs[id] = { phone: cleanPhone, ts: Date.now() };
+      reqs[id] = { phone: cleanPhone, ts: requestedAt };
       saveJsonAtomic(reqPath, reqs);
     } catch (err) {
       return { ok: false, error: err.message };
@@ -3317,15 +3370,36 @@ async function requestServerPairing(zapId, phone) {
     } catch (_) {}
   } else {
     if (!whatsappManager || typeof whatsappManager.connectZap !== 'function') {
-      return { ok: false, error: 'Gerenciador do WhatsApp indisponivel.' };
+      return { ok: false, error: 'Gerenciador do WhatsApp indisponível.' };
     }
+    const rememberPairingError = (error) => {
+      whatsappManager.setPairingError(id, error && error.message ? error.message : error);
+    };
     try {
-      await whatsappManager.connectZap(id, cleanPhone, 'pairing');
+      let timer;
+      const connection = whatsappManager.connectZap(id, cleanPhone, 'pairing');
+      const quickResult = await Promise.race([
+        connection,
+        new Promise((resolve) => { timer = setTimeout(() => resolve(null), 5000); })
+      ]);
+      clearTimeout(timer);
+      if (quickResult === false) return { ok: false, error: 'o WhatsApp nao ficou pronto a tempo' };
+      if (quickResult && quickResult.status === 'readonly') return { ok: false, error: 'este Zap e gerenciado pelo servidor' };
+      if (quickResult && quickResult.status === 'blocked') return { ok: false, error: quickResult.error || 'o Zap esta bloqueado' };
+      if (quickResult && quickResult.status === 'billing_suspended') return { ok: false, error: 'o Zap esta suspenso por faturamento em atraso' };
+      if (quickResult && quickResult.status === 'error') {
+        rememberPairingError(quickResult.error || 'falha ao iniciar pareamento');
+        return { ok: false, error: quickResult.error || 'falha ao iniciar pareamento' };
+      }
+      connection.then((result) => {
+        if (result && result.status === 'error') rememberPairingError(result.error || 'falha ao iniciar pareamento');
+      }).catch(rememberPairingError);
     } catch (err) {
+      rememberPairingError(err);
       return { ok: false, error: err.message };
     }
   }
-  return { ok: true };
+  return { ok: true, requestedAt };
 }
 
 handle('server-connect-zap', async (e, zapId, phone) => requestServerPairing(zapId, phone));
@@ -3365,7 +3439,7 @@ function zapStatusLabel(status) {
     waiting_pairing: 'Aguardando pareamento',
     pairing_accepted: 'Sincronizando',
     authenticated: 'Autenticado',
-    auth_failure: 'Erro de autenticacao',
+    auth_failure: 'Erro de autenticação',
     pairing_error: 'Erro de pareamento',
     disconnected: 'Desconectado'
   };
@@ -3488,14 +3562,14 @@ async function getServerOverview() {
   //             erro critico que compromete algum Zap (sessao invalidada)
   if (remoteMissing) {
     level = 'bad';
-    label = 'Sem conexao';
-    hint = 'A pasta do repositorio de dados nao foi encontrada. Use "Conectar servidor" abaixo.';
+    label = 'Sem conexão';
+    hint = 'A pasta do repositório de dados não foi encontrada. Use "Conectar servidor" abaixo.';
   } else if (paused) {
     level = 'bad';
     label = 'Desligado';
     hint = vpsOnline === false
-      ? 'O bot esta parado e a VPS nao respondeu ao teste de saude.'
-      : 'O bot esta parado e nao responde mensagens.';
+      ? 'O aplicativo está parado e a VPS não respondeu ao teste de saúde.'
+      : 'O aplicativo está parado e não responde mensagens.';
   } else if (serverMode && !bot) {
     level = 'warn';
     label = 'Sem contato';
@@ -3503,35 +3577,35 @@ async function getServerOverview() {
   } else if (serverMode && Number.isFinite(remoteAge) && remoteAge > 10 * 60 * 1000) {
     level = 'bad';
     label = 'Sem contato';
-    hint = `O servidor nao publica status ha ${Math.floor(remoteAge / 60000)} min - ele pode ter caido.`;
+    hint = `O servidor não publica status há ${Math.floor(remoteAge / 60000)} min - ele pode ter caido.`;
   } else if (vpsOnline === false) {
     level = 'bad';
     label = 'Sem contato';
-    hint = 'A VPS nao respondeu ao teste de saude (health) - as mensagens nao estao saindo.';
+    hint = 'A VPS não respondeu ao teste de saúde — as mensagens não estão saindo.';
   } else if (authBroken) {
     level = 'bad';
     label = 'Zap comprometido';
-    hint = 'Pelo menos um Zap esta com falha de autenticacao - pareie de novo para voltar a responder.';
+    hint = 'Pelo menos um Zap está com falha de autenticação — faça o pareamento novamente para voltar a responder.';
   } else if (total > 0 && connected === 0) {
     level = 'bad';
     label = 'Zaps desconectados';
-    hint = 'Nenhum Zap esta pronto - o servidor nao envia mensagens.';
+    hint = 'Nenhum Zap está pronto — o servidor não envia mensagens.';
   } else if (errorCount > 0 || recentErrors || syncError) {
     level = 'warn';
     label = 'Com erros';
     hint = errorCount > 0
-      ? `${errorCount} ${errorCount === 1 ? 'erro' : 'erros'} no log desde o ultimo reinicio`
+      ? `${errorCount} ${errorCount === 1 ? 'erro' : 'erros'} no log desde o último reinício`
       : (recentErrors
-        ? `${recentErrors} Zap(s) com erro recente`
-        : 'Falha na sincronizacao com o servidor');
+        ? `${recentErrors} Zaps com erro recente`
+        : 'Falha na sincronização com o servidor');
   } else if (total === 0) {
     level = 'warn';
     label = 'Funcionando';
-    hint = 'Nenhum Zap configurado ainda - adicione um Zap para o servidor comecar a responder.';
+    hint = 'Nenhum Zap configurado ainda — adicione um Zap para o servidor começar a responder.';
   } else if (connected < total) {
     level = 'warn';
     label = 'Com erros';
-    hint = `${connected} de ${total} Zap(s) conectado(s) - conecte os que faltam.`;
+    hint = `${connected} de ${total} Zaps conectados — conecte os que faltam.`;
   }
 
   const errorEntries = terminalLog.slice().reverse()
@@ -3547,7 +3621,7 @@ async function getServerOverview() {
     label,
     hint,
     vpsOnline,
-    mode: serverMode ? 'Servidor 24h' : (remoteMissing ? 'Servidor 24h (sem conexao)' : (isHeadless() ? 'Servidor local' : 'Este PC')),
+    mode: serverMode ? 'Servidor 24h' : (remoteMissing ? 'Servidor 24h (sem conexão)' : (isHeadless() ? 'Servidor local' : 'Este PC')),
     serverMode,
     headless: isHeadless(),
     uptime: paused ? 0 : uptime,
@@ -3588,7 +3662,7 @@ async function getServerOverview() {
 async function setServerRunning(running) {
   const want = !!running;
   if (serverModeRequested && !serverMode && !isHeadless()) {
-    return { ok: false, error: 'Repositorio do servidor nao encontrado. Reconecte a pasta em Gerenciar Servidor.' };
+    return { ok: false, error: 'Repositório do servidor não encontrado. Reconecte a pasta em Gerenciar Servidor.' };
   }
   if (serverMode && serverSync) {
     try {
@@ -3598,8 +3672,8 @@ async function setServerRunning(running) {
           level: 'success',
           source: 'PAINEL',
           msg: want
-            ? 'Servidor ligado pelo painel. A execucao sera retomada em ate 15 minutos.'
-            : 'Servidor desligado pelo painel. O bot sera parado em ate 1 minuto.'
+            ? 'Servidor ligado pelo painel. A execução será retomada em até 15 minutos.'
+            : 'Servidor desligado pelo painel. O aplicativo será parado em até 1 minuto.'
         });
       } else {
         appendServerTerminalEntry({
@@ -3682,14 +3756,14 @@ async function runServerCommand(text) {
     case 'ajuda':
     case 'help':
     case '?':
-      out('info', 'Comandos disponiveis:');
+      out('info', 'Comandos disponíveis:');
       out('info', '  status                 - estado do servidor em resumo');
       out('info', '  zaps                   - lista os Zaps e os status');
       out('info', '  ligar                  - liga o servidor/bot');
       out('info', '  desligar               - desliga o servidor/bot');
       out('info', '  conectar <zap>         - conecta um Zap');
       out('info', '  desconectar <zap>      - desconecta um Zap');
-      out('info', '  sincronizar            - sincroniza as configuracoes agora');
+      out('info', '  sincronizar            - sincroniza as configurações agora');
       out('info', '  exec <comando shell>   - executa um comando NA VPS (ex: exec uptime)');
       out('info', '  limpar                 - limpa o terminal');
       out('info', '  ping                   - testa o terminal');
@@ -3700,8 +3774,8 @@ async function runServerCommand(text) {
       out(o.level === 'bad' ? 'error' : (o.level === 'warn' ? 'warn' : 'success'), `${o.label} - ${o.hint}`);
       out('info', `Modo: ${o.mode} | Uptime: ${Math.floor(o.uptime / 60)} min`);
       out('info', `Zaps conectados: ${o.connected}/${o.total}`);
-      if (o.vpsOnline === false) out('error', 'A VPS nao respondeu ao teste de saude (health).');
-      if (o.paused) out('warn', 'O bot esta desligado. Use "ligar" para retomar.');
+      if (o.vpsOnline === false) out('error', 'A VPS não respondeu ao teste de saúde.');
+      if (o.paused) out('warn', 'O aplicativo está desligado. Use "ligar" para retomar.');
       break;
     }
 
@@ -3723,7 +3797,7 @@ async function runServerCommand(text) {
     case 'start':
     case 'on': {
       const r = await setServerRunning(true);
-      if (r && r.ok === false) out('error', `Nao foi possivel ligar: ${r.error || 'erro desconhecido'}`);
+      if (r && r.ok === false) out('error', `Não foi possível ligar: ${r.error || 'erro desconhecido'}`);
       else out('success', 'Bot ligado. A VPS retoma a execucao em alguns minutos.');
       break;
     }
@@ -3732,8 +3806,8 @@ async function runServerCommand(text) {
     case 'stop':
     case 'off': {
       const r = await setServerRunning(false);
-      if (r && r.ok === false) out('error', `Nao foi possivel desligar: ${r.error || 'erro desconhecido'}`);
-      else out('warn', 'Bot desligado. A VPS para a execucao em ate 1 minuto.');
+      if (r && r.ok === false) out('error', `Não foi possível desligar: ${r.error || 'erro desconhecido'}`);
+      else out('warn', 'Aplicativo desligado. A VPS para a execução em até 1 minuto.');
       break;
     }
 
@@ -3742,7 +3816,7 @@ async function runServerCommand(text) {
       if (serverMode) {
         const zap = findZapByQuery(arg);
         if (!zap) {
-          out('error', arg ? `Zap nao encontrado: ${arg}` : 'Informe o nome, numero ou id do Zap. Ex.: conectar Meu Zap');
+          out('error', arg ? `Zap não encontrado: ${arg}` : 'Informe o nome, número ou ID do Zap. Ex.: conectar Meu Zap');
           break;
         }
         out('info', `Pedindo pareamento do Zap ${zap.name || zap.id} ao servidor 24h...`);
@@ -3761,11 +3835,11 @@ async function runServerCommand(text) {
       }
       const zap = findZapByQuery(arg);
       if (!zap) {
-        out('error', arg ? `Zap nao encontrado: ${arg}` : 'Informe o nome, numero ou id do Zap. Ex.: conectar Meu Zap');
+        out('error', arg ? `Zap não encontrado: ${arg}` : 'Informe o nome, número ou ID do Zap. Ex.: conectar Meu Zap');
         break;
       }
       if (!whatsappManager) {
-        out('error', 'Gerenciador do WhatsApp indisponivel.');
+        out('error', 'Gerenciador do WhatsApp indisponível.');
         break;
       }
       out('info', `Conectando Zap ${zap.name || zap.id}...`);
@@ -3785,11 +3859,11 @@ async function runServerCommand(text) {
       }
       const zap = findZapByQuery(arg);
       if (!zap) {
-        out('error', arg ? `Zap nao encontrado: ${arg}` : 'Informe o nome, numero ou id do Zap. Ex.: desconectar Meu Zap');
+        out('error', arg ? `Zap não encontrado: ${arg}` : 'Informe o nome, número ou ID do Zap. Ex.: desconectar Meu Zap');
         break;
       }
       if (!whatsappManager) {
-        out('error', 'Gerenciador do WhatsApp indisponivel.');
+        out('error', 'Gerenciador do WhatsApp indisponível.');
         break;
       }
       out('info', `Desconectando Zap ${zap.name || zap.id}...`);
@@ -3808,7 +3882,7 @@ async function runServerCommand(text) {
         break;
       }
       if (/\r|\n/.test(arg)) {
-        out('error', 'Comando invalido (quebra de linha).');
+        out('error', 'Comando inválido (quebra de linha).');
         break;
       }
       if (isServerRole()) {
@@ -3831,7 +3905,7 @@ async function runServerCommand(text) {
           out('error', `Falha ao enviar comando para a VPS: ${e.message}`);
         }
       } else {
-        out('warn', 'Sem canal para a VPS (repositorio do servidor nao encontrado). O comando NAO sera executado na VPS.');
+        out('warn', 'Sem canal para a VPS (repositório do servidor não encontrado). O comando NÃO será executado na VPS.');
       }
       break;
     }
@@ -3839,10 +3913,10 @@ async function runServerCommand(text) {
     case 'sincronizar':
     case 'sync': {
       if (!serverSync) {
-        out('warn', 'Sincronizacao indisponivel neste modo (servidor local).');
+        out('warn', 'Sincronização indisponível neste modo (servidor local).');
         break;
       }
-      out('info', 'Sincronizando configuracoes...');
+      out('info', 'Sincronizando configurações...');
       try {
         const r = await serverSync.syncNow();
         out(r && r.ok ? 'success' : 'error', r && r.ok
@@ -4137,10 +4211,10 @@ function runQuiet(cmd, args, timeoutMs = 8000) {
 
 async function restartVps() {
   if (!isHeadless() && !isServerRole()) {
-    return { ok: false, error: 'Reiniciar a VPS so funciona no servidor 24h.' };
+    return { ok: false, error: 'Reiniciar a VPS só funciona no servidor 24h.' };
   }
   if (process.platform === 'win32') {
-    return { ok: false, error: 'Reiniciar a VPS so funciona no servidor Linux.' };
+    return { ok: false, error: 'Reiniciar a VPS só funciona no servidor Linux.' };
   }
   // Testa a permissao antes: "sudo -n -l <cmd>" sai 0 quando o usuario pode
   // rodar o comando sem senha.
@@ -4151,7 +4225,7 @@ async function restartVps() {
       source: 'PAINEL',
       msg: `Sem permissao para reiniciar: falta a regra de sudo para ${VPS_REBOOT_HELPER}. Rode scripts/install.sh na VPS.`
     });
-    return { ok: false, error: 'O servidor nao tem permissao para reiniciar. Rode scripts/install.sh na VPS.' };
+    return { ok: false, error: 'O servidor não tem permissão para reiniciar. Execute scripts/install.sh na VPS.' };
   }
   appendServerTerminalEntry({
     level: 'warn',

@@ -353,9 +353,11 @@ class AudioPipeline {
           });
         }
 
-        const cls = e && e.validationKind
-          ? { kind: e.validationKind, retryable: e.validationKind !== 'limit' }
-          : classifyAudioError(e);
+        const cls = e && e.kind === 'empty'
+          ? { kind: 'empty', retryable: false }
+          : e && e.validationKind
+            ? { kind: e.validationKind, retryable: e.validationKind !== 'limit' }
+            : classifyAudioError(e);
         last = e;
         lastKind = cls.kind;
         this.store.recordAttempt(task.key, {

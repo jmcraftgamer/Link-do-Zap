@@ -139,7 +139,7 @@ async function main() {
       if (!zap) return { ok: false, error: 'zap nao encontrado' };
       const billing = describeZapBilling(zap);
       const invoice = billing.invoices.find((item) => item.period === period);
-      if (!invoice || !invoice.payable || invoice.paid) return { ok: false, error: 'fatura nao elegivel' };
+      if (!invoice || !invoice.payable || invoice.paid || invoice.cancelled) return { ok: false, error: 'fatura nao elegivel' };
       const result = state.billingStore.appendPayment({ zapId, period, amountCents: invoice.amountCents, currency: invoice.currency, signature: paymentSignature });
       return { ok: true, payment: result.payment, duplicate: result.duplicate, billing: describeZapBilling(zap) };
     },
@@ -148,7 +148,7 @@ async function main() {
       if (!zap) return { ok: false, error: 'zap nao encontrado' };
       const billing = describeZapBilling(zap);
       const invoice = billing.invoices.find((item) => item.period === period);
-      if (!invoice || invoice.paid) return { ok: false, error: 'fatura nao elegivel' };
+      if (!invoice || invoice.paid || invoice.cancelled) return { ok: false, error: 'fatura nao elegivel' };
       const extension = state.billingStore.appendExtension({
         zapId,
         period,
@@ -159,6 +159,22 @@ async function main() {
         requestId
       });
       return { ok: true, extension, billing: describeZapBilling(zap) };
+    },
+    'billing-cancel': (zapId, period, reason) => {
+      const zap = state.zaps.find((z) => String(z.id) === String(zapId));
+      if (!zap) return { ok: false, error: 'zap nao encontrado' };
+      const billing = describeZapBilling(zap);
+      const invoice = billing.invoices.find((item) => item.period === period);
+      if (!invoice || invoice.paid || !billing.enabled) return { ok: false, error: 'fatura nao elegivel' };
+      if (invoice.cancelled) return { ok: true, alreadyCancelled: true, cancellation: invoice.cancellation, billing: describeZapBilling(zap) };
+      const result = state.billingStore.appendCancellation({
+        zapId,
+        period,
+        amountCents: invoice.amountCents,
+        currency: invoice.currency,
+        reason
+      });
+      return { ok: true, cancellation: result.cancellation, duplicate: result.duplicate, billing: describeZapBilling(zap) };
     },
     'billing-overview': () => {
       const subscriptions = state.zaps
@@ -338,6 +354,25 @@ async function main() {
     assert.strictEqual(overview.status, 200);
     assert.strictEqual(overview.data.total, 1);
     assert.strictEqual(overview.data.subscriptions[0].billing.payments.length, 1);
+
+    const paidCancel = await api('POST', `/zaps/z1/billing/cancel`, { period: month });
+    assert.strictEqual(paidCancel.data.ok, false);
+
+    const nextMonth = billingCore.addMonths(month, 1);
+    const cancel = await api('POST', '/zaps/z1/billing/cancel', { period: nextMonth, reason: 'isencao' });
+    assert.strictEqual(cancel.status, 200);
+    assert.strictEqual(cancel.data.ok, true, cancel.data.error);
+    const cancelledInvoice = cancel.data.billing.invoices.find((invoice) => invoice.period === nextMonth);
+    assert.strictEqual(cancelledInvoice.status, 'cancelled');
+    assert.strictEqual(cancelledInvoice.payable, false);
+    assert.strictEqual(cancelledInvoice.cancelled, true);
+    assert.strictEqual(cancel.data.billing.nextDueDate, billingCore.dateKey(billingCore.periodDate(billingCore.addMonths(nextMonth, 1), 1)));
+
+    const repeated = await api('POST', '/zaps/z1/billing/cancel', { period: nextMonth });
+    assert.strictEqual(repeated.data.ok, true);
+    assert.strictEqual(repeated.data.alreadyCancelled, true);
+    assert.strictEqual((await api('POST', '/zaps/z1/billing/pay', { period: nextMonth, signature })).data.ok, false);
+    assert.strictEqual((await api('POST', '/zaps/z1/billing/extend', { period: nextMonth, days: 5 })).data.ok, false);
   });
 
   testAsync('backend: /server/status inclui os zaps para o painel', async () => {

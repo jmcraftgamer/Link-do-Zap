@@ -129,13 +129,76 @@ testAsync('provider runtime: modelo com barra usa URL customizada e nao vaza cha
       id: 'custom', name: 'Meu Provedor', type: 'openai',
       baseUrl: 'https://meu-provedor.com/api/v1', apiKey: 'chave-customizada'
     };
-    const text = await ai.callAI(provider, { id: 'fornecedor/modelo-x' }, provider.apiKey, [
+    const text = await ai.callAI(provider, { id: 'fornecedor/modelo-x' }, [
       { role: 'user', content: 'oi' }
     ]);
     assert.strictEqual(text, 'Conexao funcionando.');
     assert.strictEqual(call.url, 'https://meu-provedor.com/api/v1/chat/completions');
     assert.strictEqual(call.options.headers.Authorization, 'Bearer chave-customizada');
-    assert.strictEqual(JSON.parse(call.options.body).model, 'fornecedor/modelo-x');
+    const body = JSON.parse(call.options.body);
+    assert.strictEqual(body.model, 'fornecedor/modelo-x');
+    assert.deepStrictEqual(body.messages, [{ role: 'user', content: 'oi' }]);
+  } finally {
+    global.fetch = realFetch;
+  }
+});
+
+testAsync('provider runtime: prompt em texto e normalizado para messages', async () => {
+  const realFetch = global.fetch;
+  let body = null;
+  global.fetch = async (_url, options) => {
+    body = JSON.parse(options.body);
+    return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: 'Conexao funcionando.' }, finish_reason: 'stop' }] }) };
+  };
+  try {
+    const ai = new AIResponder();
+    const provider = { id: 'texto', name: 'Provedor Texto', type: 'openai', baseUrl: 'https://exemplo.com/v1', apiKey: 'chave' };
+    const text = await ai.callAI(provider, { id: 'modelo-texto' }, 'oi');
+    assert.strictEqual(text, 'Conexao funcionando.');
+    assert.deepStrictEqual(body.messages, [{ role: 'user', content: 'oi' }]);
+  } finally {
+    global.fetch = realFetch;
+  }
+});
+
+testAsync('provider runtime: messages invalido nao chega a chamar a API', async () => {
+  const realFetch = global.fetch;
+  let calls = 0;
+  global.fetch = async () => {
+    calls++;
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  try {
+    const ai = new AIResponder();
+    const provider = { id: 'invalido', name: 'Provedor Invalido', type: 'openai', baseUrl: 'https://exemplo.com/v1', apiKey: 'chave' };
+    await assert.rejects(
+      () => ai.callAI(provider, { id: 'modelo' }, { role: 'user', content: 'oi' }),
+      /messages em formato inválido/
+    );
+    assert.strictEqual(calls, 0);
+  } finally {
+    global.fetch = realFetch;
+  }
+});
+
+testAsync('provider runtime: resposta vazia ou so com espacos informa finish_reason', async () => {
+  const realFetch = global.fetch;
+  let content = '';
+  global.fetch = async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ choices: [{ message: { content }, finish_reason: 'content_filter' }] })
+  });
+  try {
+    const ai = new AIResponder();
+    const provider = { id: 'vazio', name: 'Provedor Vazio', type: 'openai', baseUrl: 'https://exemplo.com/v1', apiKey: 'chave' };
+    for (const value of ['', '   ']) {
+      content = value;
+      await assert.rejects(
+        () => ai.callAI(provider, { id: 'modelo-vazio' }, [{ role: 'user', content: 'oi' }]),
+        /Resposta vazia do provedor \(finish_reason=content_filter\)/
+      );
+    }
   } finally {
     global.fetch = realFetch;
   }
@@ -187,13 +250,13 @@ testAsync('provider integracao: descoberta e chat usam HTTP real em URL customiz
     const text = await ai.callAI(
       { id: 'local', name: 'Servidor Local', type: 'openai', baseUrl, apiKey: 'chave-real' },
       { id: 'modelo-http-real' },
-      'chave-real',
       [{ role: 'user', content: 'Teste real' }]
     );
     assert.strictEqual(text, 'Resposta real do servidor local.');
     assert.strictEqual(calls.length, 2);
     assert.strictEqual(calls[0].headers.authorization, 'Bearer chave-real');
     assert.strictEqual(calls[1].body.model, 'modelo-http-real');
+    assert.deepStrictEqual(calls[1].body.messages, [{ role: 'user', content: 'Teste real' }]);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

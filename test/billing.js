@@ -246,6 +246,63 @@ test('billing: prorrogacao e idempotente por chave de solicitacao', () => {
   assert.throws(() => store.appendExtension({ ...input, days: 10, newGraceEndsAt: '2026-10-26T00:00:00.000Z' }), /dados diferentes/);
 });
 
+test('billing: cancelamento isenta o mes, evita atraso e pula para o proximo', () => {
+  const { store } = makeStore();
+  const now = new Date('2026-11-20T12:00:00');
+  const zap = { id: 'z1', billingPlan: plan() };
+  const before = billing.describeBilling(zap, now, store.snapshot());
+  assert.strictEqual(before.active, false);
+  for (const period of ['2026-09', '2026-10', '2026-11']) {
+    const invoice = before.invoices.find((entry) => entry.period === period);
+    store.appendCancellation({ zapId: 'z1', period, amountCents: invoice.amountCents, currency: invoice.currency, reason: 'isencao mensal' });
+  }
+  const after = billing.describeBilling(zap, now, store.snapshot());
+  assert.strictEqual(after.status, 'cancelled');
+  assert.strictEqual(after.reason, 'isento');
+  assert.strictEqual(after.active, true);
+  assert.strictEqual(after.arrearsCount, 0);
+  assert.strictEqual(after.arrearsAmountCents, 0);
+  assert.strictEqual(after.oldestUnpaidPeriod, null);
+  assert.strictEqual(after.overdueMonths.length, 0);
+  assert.strictEqual(after.cancellations.length, 3);
+  assert.strictEqual(after.invoices.find((invoice) => invoice.period === '2026-11').cancelled, true);
+  assert.strictEqual(after.invoices.find((invoice) => invoice.period === '2026-11').payable, false);
+  assert.strictEqual(after.invoices.find((invoice) => invoice.period === '2026-11').daysOverdue, 0);
+  assert.strictEqual(after.invoices.find((invoice) => invoice.period === '2026-12').status, 'pending');
+  assert.strictEqual(after.nextDueDate, '2026-12-10');
+  assert.strictEqual(store.accessSnapshot().cancellations.length, 3);
+});
+
+test('billing: cancelamento e idempotente e nao aceita pagamento posterior', () => {
+  const { store } = makeStore();
+  const input = { zapId: 'z1', period: '2026-10', amountCents: 5000, currency: 'BRL', reason: 'isencao' };
+  const first = store.appendCancellation(input);
+  const second = store.appendCancellation(input);
+  assert.strictEqual(first.duplicate, false);
+  assert.strictEqual(second.duplicate, true);
+  assert.strictEqual(store.cancellationsFor('z1').length, 1);
+  assert.throws(() => store.appendPayment(input), /fatura cancelada/);
+  assert.throws(() => store.appendExtension({
+    zapId: 'z1', period: '2026-10', days: 5,
+    previousGraceEndsAt: '2026-10-16T00:00:00.000Z',
+    newGraceEndsAt: '2026-10-21T00:00:00.000Z'
+  }), /fatura cancelada/);
+  assert.throws(() => store.appendCancellation({ zapId: 'z1', period: '2026-09', amountCents: -1 }), /valor/);
+});
+
+test('billing: livro antigo sem cancelamentos e migrado sem perder pagamentos', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zap-billing-cancel-migration-'));
+  const filePath = path.join(dir, 'billing-ledger.json');
+  fs.writeFileSync(filePath, JSON.stringify({
+    version: 1,
+    payments: [{ zapId: 'z1', period: '2026-10', paidAt: '2026-10-02T12:00:00.000Z' }],
+    extensions: []
+  }));
+  const store = new BillingStore({ filePath, logger: silentLogger });
+  assert.strictEqual(store.snapshot().payments.length, 1);
+  assert.deepStrictEqual(store.snapshot().cancellations, []);
+});
+
 test('billing: livro corrompido sem backup falha fechado e preserva o arquivo', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zap-billing-corrupt-'));
   const filePath = path.join(dir, 'billing-ledger.json');

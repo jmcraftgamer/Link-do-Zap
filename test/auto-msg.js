@@ -121,7 +121,7 @@ testAsync('runner envia tudo, marca progresso e conclui', async () => {
   const msgs = mgr.state.log.map(l => l.msg);
   assert.ok(msgs.some(m => m.includes('(1/3)')), 'progresso 1/3 ausente do log');
   assert.ok(msgs.some(m => m.includes('(3/3)')), 'progresso 3/3 ausente do log');
-  assert.ok(msgs.some(m => m.includes('Fila concluida')), 'fim da fila ausente do log');
+  assert.ok(msgs.some(m => m.includes('Fila concluída')), 'fim da fila ausente do log');
   assert.strictEqual(mgr.state.nextAt, 0, 'nextAt deveria zerar ao concluir');
   assert.strictEqual(logs.length > 0, true, 'onLog nao foi chamado');
 });
@@ -139,7 +139,7 @@ testAsync('falha permanente marca failed apos 3 tentativas', async () => {
   assert.strictEqual(mgr.state.queue[0].attempts, 3, 'esperava 3 tentativas');
   assert.strictEqual(mgr.state.recipients['5532999999999'].status, 'failed');
   const msgs = mgr.state.log.map(l => l.msg);
-  assert.ok(msgs.some(m => m.includes('apos 3 tentativas')), 'log de falha final ausente');
+  assert.ok(msgs.some(m => m.includes('após 3 tentativas')), 'log de falha final ausente');
 });
 
 testAsync('anexo vai junto na fila e vira midia no envio', async () => {
@@ -210,7 +210,7 @@ testAsync('retomada automatica depois do reinicio', async () => {
   assert.ok(mgr2.state.queue.length >= 1, 'fila persistida ausente');
   const resumed = mgr2.resumeOnBoot();
   assert.strictEqual(resumed, true, 'retomada nao disparou');
-  assert.ok(mgr2.state.log.some(l => l.msg.includes('Retomada automatica')), 'log de retomada ausente');
+  assert.ok(mgr2.state.log.some(l => l.msg.includes('Retomada automática')), 'log de retomada ausente');
   const done = await waitFor(() => mgr2.state.status === 'done');
   assert.ok(done, 'campanha retomada nao concluiu');
   assert.strictEqual(sent2.length, mgr2.state.queue.length, 'nem toda a fila retomada foi enviada');

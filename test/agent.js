@@ -302,6 +302,120 @@ async function run() {
     }
   });
 
+  testAsync('agente: pairing_code nao reinicia Zap ja conectado', async () => {
+    let requests = 0;
+    const connectedAgent = new AppAgent({
+      loadZaps: () => [{ id: 'pair-1', name: 'Zap Par', phone: '5511999999999' }],
+      requestServerPairing: async () => { requests++; return { ok: true }; },
+      whatsapp: { getStatus: () => ({ status: 'ready', pairingError: 'falha transitoria antiga' }) }
+    });
+    const result = await connectedAgent.execute('pairing_code', { zap: 'Zap Par' });
+    assert.strictEqual(result.ok, true);
+    assert.strictEqual(result.status, 'ready');
+    assert.strictEqual(requests, 0);
+  });
+
+  testAsync('agente: pairing_code prioriza conexao concluida sobre erro antigo', async () => {
+    let status = { status: 'connecting', pairingError: 'falha transitoria antiga' };
+    const connectedAgent = new AppAgent({
+      loadZaps: () => [{ id: 'pair-1', name: 'Zap Par', phone: '5511999999999' }],
+      requestServerPairing: async () => { status = { status: 'ready', pairingError: status.pairingError }; return { ok: true }; },
+      whatsapp: { getStatus: () => status }
+    });
+    const result = await connectedAgent.execute('pairing_code', { zap: 'Zap Par' });
+    assert.strictEqual(result.ok, true);
+    assert.strictEqual(result.status, 'ready');
+  });
+
+  testAsync('agente: pairing_code le codigo direto do WhatsApp sem esperar repositorio', async () => {
+    const requests = [];
+    let status = { status: 'connecting' };
+    const pairAgent = new AppAgent({
+      loadZaps: () => [{ id: 'pair-1', name: 'Zap Par', phone: '5511999999999' }],
+      requestServerPairing: async (id, phone) => {
+        requests.push({ id, phone });
+        setTimeout(() => { status = { status: 'waiting_pairing', pairingCode: 'ABC123' }; }, 10);
+        return { ok: true };
+      },
+      getServerPairingCodes: () => ({}),
+      whatsapp: { getStatus: () => status },
+      pairingWaitMs: 200,
+      pairingPollMs: 5
+    });
+    const result = await pairAgent.execute('pairing_code', { zap: 'Zap Par' });
+    assert.strictEqual(result.ok, true);
+    assert.strictEqual(result.codigo, 'ABC123');
+    assert.deepStrictEqual(requests, [{ id: 'pair-1', phone: '5511999999999' }]);
+  });
+
+  testAsync('agente: pairing_code ignora codigo antigo e usa o novo do WhatsApp', async () => {
+    const requestedAt = Date.now();
+    let status = { status: 'waiting_pairing', pairingCode: 'ANTIGO' };
+    const pairAgent = new AppAgent({
+      loadZaps: () => [{ id: 'pair-1', name: 'Zap Par', phone: '5511999999999' }],
+      requestServerPairing: async () => {
+        setTimeout(() => { status = { status: 'waiting_pairing', pairingCode: 'NOVO' }; }, 10);
+        return { ok: true, requestedAt };
+      },
+      getServerPairingCodes: () => ({
+        'pair-1': { code: 'ANTIGO', status: 'done', ts: new Date(requestedAt - 60000).toISOString() }
+      }),
+      whatsapp: { getStatus: () => status },
+      pairingWaitMs: 200,
+      pairingPollMs: 5
+    });
+    const result = await pairAgent.execute('pairing_code', { zap: 'Zap Par' });
+    assert.strictEqual(result.ok, true);
+    assert.strictEqual(result.codigo, 'NOVO');
+  });
+
+  testAsync('agente: pairing_code aceita codigo novo publicado no repositorio', async () => {
+    const requestedAt = Date.now();
+    const pairAgent = new AppAgent({
+      loadZaps: () => [{ id: 'pair-1', name: 'Zap Par', phone: '5511999999999' }],
+      requestServerPairing: async () => ({ ok: true, requestedAt }),
+      getServerPairingCodes: () => ({
+        'pair-1': { code: 'NOVO', status: 'done', ts: new Date(requestedAt + 1).toISOString() }
+      }),
+      whatsapp: { getStatus: () => ({ status: 'connecting' }) },
+      pairingWaitMs: 200,
+      pairingPollMs: 5
+    });
+    const result = await pairAgent.execute('pairing_code', { zap: 'Zap Par' });
+    assert.strictEqual(result.ok, true);
+    assert.strictEqual(result.codigo, 'NOVO');
+  });
+
+  testAsync('agente: pairing_code devolve erro real quando geracao falha', async () => {
+    const pairAgent = new AppAgent({
+      loadZaps: () => [{ id: 'pair-1', name: 'Zap Par', phone: '5511999999999' }],
+      requestServerPairing: async () => ({ ok: true }),
+      getServerPairingCodes: () => ({}),
+      whatsapp: { getStatus: () => ({ status: 'pairing_error', pairingError: 'contexto do WhatsApp perdido' }) },
+      pairingWaitMs: 200,
+      pairingPollMs: 5
+    });
+    const result = await pairAgent.execute('pairing_code', { zap: 'Zap Par' });
+    assert.strictEqual(result.ok, false);
+    assert.ok(result.error.includes('contexto do WhatsApp perdido'));
+  });
+
+  testAsync('agente: pairing_code fica pendente em vez de acusar falha durante inicializacao', async () => {
+    const pairAgent = new AppAgent({
+      loadZaps: () => [{ id: 'pair-1', name: 'Zap Par', phone: '5511999999999' }],
+      requestServerPairing: async () => ({ ok: true }),
+      getServerPairingCodes: () => ({}),
+      whatsapp: { getStatus: () => ({ status: 'connecting' }) },
+      pairingWaitMs: 20,
+      pairingPollMs: 5
+    });
+    const result = await pairAgent.execute('pairing_code', { zap: 'Zap Par' });
+    assert.strictEqual(result.ok, true);
+    assert.strictEqual(result.pending, true);
+    assert.strictEqual(result.status, 'connecting');
+    assert.ok(result.mensagem.includes('Estado: connecting'));
+  });
+
   for (const p of pending) {
     try {
       await p.fn();

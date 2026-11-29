@@ -328,6 +328,10 @@ function createRoutes({ runtime, config }) {
       handler: async (ctx) => getConversations(ctx.params.id)
     },
     {
+      method: 'GET', path: '/zaps/:id/activity',
+      handler: (ctx) => invoke('message-activity', String(ctx.params.id))
+    },
+    {
       method: 'GET', path: '/zaps/:id/conversations/:chatId/messages',
       handler: (ctx) => invoke('whatsapp-messages', String(ctx.params.id), ctx.params.chatId)
     },
@@ -465,6 +469,10 @@ function createRoutes({ runtime, config }) {
     {
       method: 'POST', path: '/zaps/:id/billing/extend',
       handler: (ctx) => invoke('billing-extend', String(ctx.params.id), ctx.body && ctx.body.period, ctx.body && ctx.body.days, ctx.body && ctx.body.reason, ctx.body && ctx.body.requestId)
+    },
+    {
+      method: 'POST', path: '/zaps/:id/billing/cancel',
+      handler: (ctx) => invoke('billing-cancel', String(ctx.params.id), ctx.body && ctx.body.period, ctx.body && ctx.body.reason)
     },
     {
       method: 'GET', path: '/billing/overview',

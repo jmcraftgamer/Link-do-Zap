@@ -21,6 +21,7 @@ class WhatsAppManager {
   constructor(mainWindow) {
     this.mainWindow = mainWindow;
     this.clients = new Map();
+    this._pairingErrors = new Map();
     this.conversations = new Map();
     this.onMessageCallback = null;
     this.accessGate = null;
@@ -480,6 +481,14 @@ class WhatsAppManager {
         return { status: 'readonly', error: 'zap gerenciado pelo servidor (LINK_CONNECT_READONLY)' };
       }
     } catch (_) { /* nao bloqueia o resto */ }
+    if (method === 'pairing' && this.clients.has(zapId)) {
+      const existing = this.clients.get(zapId);
+      if (existing && (existing.status === 'ready' || existing.status === 'authenticated')) {
+        this.logToApp(zapId, 'info', 'Zap ja conectado; nenhuma reconexao sera feita para gerar outro codigo.');
+        return { status: existing.status, pairingCode: existing.pairingCode || null };
+      }
+    }
+    this.clearPairingError(zapId);
     if (this.clients.has(zapId)) {
       const existing = this.clients.get(zapId);
       const busy = existing && ['connecting', 'waiting_qr', 'waiting_pairing', 'pairing_accepted', 'authenticated', 'ready'].includes(existing.status);
@@ -489,7 +498,7 @@ class WhatsAppManager {
         // recusava o pedido do usuario ("Conexao ja em curso") e o codigo
         // nunca aparecia. Durante 'connecting' (mid-boot) segue o guard.
         const wantPair = method === 'pairing' && !!String(phoneNumber || '').replace(/\D/g, '');
-        if (wantPair && (existing.status === 'waiting_qr' || existing.status === 'waiting_pairing' || existing.status === 'ready')) {
+        if (wantPair && (existing.status === 'waiting_qr' || existing.status === 'waiting_pairing')) {
           this.logToApp(zapId, 'info', 'Pedido de pareamento: reiniciando conexao para gerar codigo novo...');
           await this.disconnectZap(zapId, 'troca para pareamento');
         } else {
@@ -576,11 +585,6 @@ class WhatsAppManager {
         clientId: zapId,
         dataPath: sessionPath
       }),
-      pairWithPhoneNumber: isPairing && cleanPhone ? {
-        phoneNumber: cleanPhone,
-        showNotification: true,
-        intervalMs: 180000
-      } : undefined,
       authTimeoutMs: 600000,
       puppeteer: {
         headless: true,
@@ -654,6 +658,7 @@ class WhatsAppManager {
       method,
       qrCode: null,
       pairingCode: null,
+      pairingError: null,
       messages: new Map(),
       chats: new Map(),
       startupTime: Math.floor(Date.now() / 1000),
@@ -697,22 +702,25 @@ class WhatsAppManager {
       // Se já temos código ou já há uma requisição em curso, evita duplicar
       if (data.pairingCode || data._pairingRequested) return;
       data._pairingRequested = true;
+      data.pairingError = null;
       try {
         this.logToApp(zapId, 'info', `Solicitando codigo de pareamento para ${cleanPhone}...`);
         const code = await this._withTimeout(client.requestPairingCode(cleanPhone), 20000, 'requestPairingCode');
-        if (data && code) {
-          data.pairingCode = code;
-          data.status = 'waiting_pairing';
+        const current = this.clients.get(zapId);
+        if (code && current && current.client === client && current.status !== 'ready' && current.status !== 'authenticated') {
+          current.pairingCode = code;
+          current.pairingError = null;
+          this.clearPairingError(zapId);
+          current.status = 'waiting_pairing';
           this.registerPairingCode(zapId, code);
           this.logToApp(zapId, 'success', this.pairingLogMessage(code));
           this.sendToRenderer('whatsapp-pairing-code', { zapId, code });
           this._startPairingWatchdog(zapId, client);
         }
       } catch (e) {
-        if (!data.pairingCode) {
-          this.logToApp(zapId, 'warning', `Falha ao solicitar codigo de pareamento: ${e.message}`);
-          this.sendToRenderer('whatsapp-status', { zapId, status: 'pairing_error', error: e.message });
-        }
+        if (!this._recordPairingError(zapId, client, e)) return;
+        this.logToApp(zapId, 'warning', `Falha ao solicitar codigo de pareamento: ${e.message}`);
+        this.sendToRenderer('whatsapp-status', { zapId, status: 'pairing_error', error: e.message });
       } finally {
         if (data) data._pairingRequested = false;
       }
@@ -726,6 +734,8 @@ class WhatsAppManager {
       this.registerPairingCode(zapId, code);
       this.logToApp(zapId, 'success', this.pairingLogMessage(code));
       data.pairingCode = code;
+      data.pairingError = null;
+      this.clearPairingError(zapId);
       data.status = 'waiting_pairing';
       this.sendToRenderer('whatsapp-pairing-code', { zapId, code });
       // Watchdog: detecta quando o celular aceita o codigo e força a
@@ -766,6 +776,7 @@ class WhatsAppManager {
       data.status = 'ready';
       data.qrCode = null;
       data.pairingCode = null;
+      this.clearPairingError(zapId);
       this._stopPairingWatchdog(client); // pareamento resolvido
       // readyAt = PC clock (seconds), readyWall = wall time for history window, historyBufferUntil = 90s after ready
       // We use a hybrid check: for 90s after ready we filter by timestamp, after that we accept all (fixes PC clock skew)
@@ -820,6 +831,7 @@ class WhatsAppManager {
       // Duplicado pelo mesmo motivo do ready - processa so o primeiro
       if (data.status === 'authenticated' || data.status === 'ready') return;
       data.status = 'authenticated';
+      this.clearPairingError(zapId);
       this._clearPagePairingInterval(client);
       this._stopPairingWatchdog(client); // pareamento resolvido
       this.logToApp(zapId, 'success', 'Autenticado (sessao valida)');
@@ -1057,28 +1069,31 @@ class WhatsAppManager {
         this.logToApp(zapId, 'info', `Navegador e pagina do WhatsApp prontos em ${sec(tInit, Date.now())}s.`);
       }
 
-      // Pareamento robusto: se o código ainda não foi gerado pelo pairWithPhoneNumber, solicita como fallback único
+      // Pareamento robusto: se o código ainda não foi gerado pelo evento de QR, solicita como fallback único
       if (isPairing && cleanPhone) {
         const data = this.clients.get(zapId);
         if (data && !data.pairingCode && !data._pairingRequested && data.status !== 'ready' && data.status !== 'authenticated') {
           data._pairingRequested = true;
+          data.pairingError = null;
           try {
             this.logToApp(zapId, 'info', `Solicitando codigo de pareamento para ${cleanPhone}...`);
             await new Promise(r => setTimeout(r, 100));
             const code = await this._withTimeout(client.requestPairingCode(cleanPhone), 20000, 'requestPairingCode');
-            if (code && data) {
-              data.pairingCode = code;
-              data.status = 'waiting_pairing';
+            const current = this.clients.get(zapId);
+            if (code && current && current.client === client && current.status !== 'ready' && current.status !== 'authenticated') {
+              current.pairingCode = code;
+              current.pairingError = null;
+              this.clearPairingError(zapId);
+              current.status = 'waiting_pairing';
               this.registerPairingCode(zapId, code);
               this.logToApp(zapId, 'success', this.pairingLogMessage(code, `(${((Date.now() - tInit) / 1000).toFixed(1)}s desde o inicio)`));
               this.sendToRenderer('whatsapp-pairing-code', { zapId, code });
               this._startPairingWatchdog(zapId, client);
             }
           } catch (e) {
-            if (data && !data.pairingCode) {
-              this.logToApp(zapId, 'error', `Falha ao solicitar codigo de pareamento: ${e.message}`);
-              this.sendToRenderer('whatsapp-status', { zapId, status: 'pairing_error', error: e.message });
-            }
+            if (!this._recordPairingError(zapId, client, e)) return;
+            this.logToApp(zapId, 'error', `Falha ao solicitar codigo de pareamento: ${e.message}`);
+            this.sendToRenderer('whatsapp-status', { zapId, status: 'pairing_error', error: e.message });
           } finally {
             if (data) data._pairingRequested = false;
           }
@@ -3121,14 +3136,38 @@ class WhatsAppManager {
     }
   }
 
+  _recordPairingError(zapId, client, error) {
+    const current = this.clients.get(String(zapId));
+    if (!current || current.client !== client || current.status === 'ready' || current.status === 'authenticated' || current.pairingCode) return false;
+    const message = error && error.message ? error.message : String(error || 'motivo nao informado');
+    current.pairingError = message;
+    this.setPairingError(zapId, message);
+    return true;
+  }
+
+  setPairingError(zapId, error) {
+    const current = this.clients.get(String(zapId));
+    if (current && (current.status === 'ready' || current.status === 'authenticated')) return;
+    const message = String(error || 'motivo nao informado').trim();
+    if (message) this._pairingErrors.set(String(zapId), message);
+  }
+
+  clearPairingError(zapId) {
+    this._pairingErrors.delete(String(zapId));
+    const data = this.clients.get(String(zapId));
+    if (data) data.pairingError = null;
+  }
+
   getStatus(zapId) {
     const clientData = this.clients.get(zapId);
     if (!clientData) {
-      return { status: 'disconnected' };
+      return { status: 'disconnected', pairingCode: null, pairingError: this._pairingErrors.get(String(zapId)) || null };
     }
     return {
       status: clientData.status,
       qrCode: clientData.qrCode,
+      pairingCode: clientData.pairingCode || null,
+      pairingError: clientData.pairingError || this._pairingErrors.get(String(zapId)) || null,
       method: clientData.method
     };
   }

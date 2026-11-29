@@ -458,6 +458,36 @@ async function run() {
     assert.strictEqual(saved.deferCount, 0, 'sucesso zera os adiamentos');
   });
 
+  await test('stt pipeline: audio sem fala nao gera novas tentativas', async () => {
+    const dir = tmpDir('pipe-empty');
+    const store = new AudioTaskStore({
+      filePath: path.join(dir, 'audio-tasks.json'),
+      logger: { error() {}, info() {}, warn() {} }
+    });
+    const pipeline = new AudioPipeline({
+      store,
+      sleep: async () => {},
+      config: { transcribeAttempts: 3, maxTranscribeDefers: 3, transcribeTimeoutMs: 5000 }
+    });
+    const { task } = pipeline.begin({ zapId: 'z1', msgId: 'm1' });
+    let calls = 0;
+    const handlers = {
+      download: async () => ({ buffer: oggBuffer(), mimetype: 'audio/ogg' }),
+      transcribe: async () => {
+        calls++;
+        const error = new Error('transcricao vazia ou sem fala');
+        error.kind = 'empty';
+        error.defer = false;
+        throw error;
+      }
+    };
+    const result = await pipeline.run(task.key, handlers);
+    assert.strictEqual(calls, 1, 'audio sem fala nao deve ser reenviado');
+    assert.strictEqual(result.deadLetter, true);
+    assert.strictEqual(result.kind, 'empty');
+    assert.strictEqual(store.get(task.key).state, 'DEAD_LETTER');
+  });
+
   await test('stt pipeline: muitos defers caem no fluxo normal (DLQ)', async () => {
     const dir = tmpDir('pipe-dlq');
     const store = new AudioTaskStore({
