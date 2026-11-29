@@ -286,6 +286,17 @@ ok "watchdog ativo (reinicio seguro apos duas falhas de healthcheck)"
 if [[ "$SKIP_NGINX" != "1" ]]; then
   info "Configurando Nginx na porta 80"
   apt-get install -y nginx
+  EXISTING_CERT_NAME=""
+  if [[ -f /etc/nginx/sites-available/assistente-zap ]]; then
+    EXISTING_CERT_NAME="$(sed -n 's#.*ssl_certificate /etc/letsencrypt/live/\([^/]*\)/fullchain\.pem.*#\1#p' /etc/nginx/sites-available/assistente-zap | head -n1 || true)"
+  fi
+  if [[ -z "$EXISTING_CERT_NAME" ]]; then
+    for cert in /etc/letsencrypt/live/*/fullchain.pem; do
+      [[ -f "$cert" ]] || continue
+      EXISTING_CERT_NAME="$(basename "$(dirname "$cert")")"
+      break
+    done
+  fi
   sed "s/127.0.0.1:3000/127.0.0.1:$PORT/g" \
     "$APP_DIR/deploy/nginx-assistente-zap.conf" > /etc/nginx/sites-available/assistente-zap
   ln -sf /etc/nginx/sites-available/assistente-zap /etc/nginx/sites-enabled/assistente-zap
@@ -293,6 +304,12 @@ if [[ "$SKIP_NGINX" != "1" ]]; then
   nginx -t
   systemctl enable nginx >/dev/null
   systemctl restart nginx
+  if [[ -n "$EXISTING_CERT_NAME" ]] && command -v certbot >/dev/null 2>&1; then
+    info "Reaplicando certificado HTTPS existente ($EXISTING_CERT_NAME)"
+    certbot install --nginx --cert-name "$EXISTING_CERT_NAME" --non-interactive --redirect >/dev/null
+    nginx -t
+    systemctl reload nginx
+  fi
 fi
 
 info "Configurando firewall (SSH/80)"
@@ -310,6 +327,7 @@ if command -v ufw >/dev/null 2>&1; then
   ufw allow "$SSH_PORT/tcp" >/dev/null || true
   [[ "$SSH_PORT" != "22" ]] && ufw allow 22/tcp >/dev/null || true
   ufw allow 80/tcp >/dev/null || true
+  [[ "$SKIP_NGINX" != "1" ]] && ufw allow 443/tcp >/dev/null || true
   [[ "$SKIP_NGINX" == "1" ]] && ufw allow "$PORT"/tcp >/dev/null || true
   ufw --force enable >/dev/null || true
   ok "firewall ativo (porta SSH $SSH_PORT liberada)"
