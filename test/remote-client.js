@@ -243,7 +243,7 @@ async function main() {
     assert.strictEqual(httpStub.callOptions.at(-1).opts.timeoutMs, TIMEOUTS.healthMs);
 
     await remote.agentChat({ action: 'status' });
-    assert.strictEqual(httpStub.callOptions.at(-1).opts.timeoutMs, TIMEOUTS.heavyMs);
+    assert.strictEqual(httpStub.callOptions.at(-1).opts.timeoutMs, 0);
 
     await remote.autoMsgChat({ zapId: 'z1', message: 'oi' });
     assert.strictEqual(httpStub.callOptions.at(-1).opts.timeoutMs, TIMEOUTS.heavyMs);
@@ -403,6 +403,9 @@ async function main() {
     assert.ok(Array.isArray(zaps));
     assert.strictEqual(zaps[0].id, 'z1');
 
+    await remote.loadZapLogs('z 1', 100);
+    assert.deepStrictEqual(lastCall(httpStub), { method: 'GET', path: '/api/v1/zaps/z%201/logs?limit=100', body: undefined });
+
     const saved = await remote.saveZaps([{ id: 'z1' }], { allowEmpty: false });
     assert.strictEqual(saved.ok, true);
     assert.deepStrictEqual(lastCall(httpStub), {
@@ -473,7 +476,7 @@ async function main() {
       ['onWhatsAppPairingCode', 'whatsapp-pairing-code'],
       ['onWhatsAppMessage', 'whatsapp-message'],
       ['onWhatsAppTyping', 'whatsapp-typing'],
-      ['onWhatsAppLog', 'whatsapp-log'],
+      ['onZapLog', 'zap-log'],
       ['onWhatsAppContactsUpdated', 'whatsapp-contacts-updated'],
       ['onServerTerminalLog', 'server-terminal-log'],
       ['onServerTerminalCleared', 'server-terminal-cleared'],

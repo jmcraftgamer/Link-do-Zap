@@ -133,6 +133,7 @@ if [[ ! -f "$APP_DIR/.env" ]]; then
   BACKUP_PASS="$(openssl rand -base64 24 | tr -d '/+=' | cut -c1-24)"
   cat > "$APP_DIR/.env" <<EOF
 DATA_DIR=$APP_DIR/data
+BACKUP_DIR=/var/backups/assistente-zap
 HOST=127.0.0.1
 PORT=$PORT
 API_PREFIX=/api/v1
@@ -149,7 +150,7 @@ LINK_AUTO_PAIR=1
 # Frase do backup criptografado. GUARDE FORA DA VPS (gerenciador de senhas).
 BACKUP_PASSPHRASE=$BACKUP_PASS
 EOF
-  chown "$APP_USER:$APP_USER" "$APP_DIR/.env"
+  chown root:root "$APP_DIR/.env"
   chmod 600 "$APP_DIR/.env"
 else
   ok ".env existente preservado"
@@ -157,8 +158,9 @@ else
   grep -q '^JWT_SECRET=' "$APP_DIR/.env" || echo "JWT_SECRET=$(openssl rand -hex 32)" >> "$APP_DIR/.env"
   grep -q '^TZ=' "$APP_DIR/.env" || echo 'TZ=America/Sao_Paulo' >> "$APP_DIR/.env"
   grep -q '^LINK_AUTO_PAIR=' "$APP_DIR/.env" || echo 'LINK_AUTO_PAIR=1' >> "$APP_DIR/.env"
+  grep -q '^BACKUP_DIR=' "$APP_DIR/.env" || echo 'BACKUP_DIR=/var/backups/assistente-zap' >> "$APP_DIR/.env"
   grep -qE '^BACKUP_PASSPHRASE=.+' "$APP_DIR/.env" || echo "BACKUP_PASSPHRASE=$(openssl rand -base64 24 | tr -d '/+=' | cut -c1-24)" >> "$APP_DIR/.env"
-  chown "$APP_USER:$APP_USER" "$APP_DIR/.env"
+  chown root:root "$APP_DIR/.env"
   chmod 600 "$APP_DIR/.env"
 fi
 
@@ -169,9 +171,48 @@ if [[ -z "$BACKUP_PASS" ]]; then
   BACKUP_PASS="$(openssl rand -base64 24 | tr -d '/+=' | cut -c1-24)"
   sed -i '/^BACKUP_PASSPHRASE=/d' "$APP_DIR/.env"
   echo "BACKUP_PASSPHRASE=$BACKUP_PASS" >> "$APP_DIR/.env"
-  chown "$APP_USER:$APP_USER" "$APP_DIR/.env"
+  chown root:root "$APP_DIR/.env"
   chmod 600 "$APP_DIR/.env"
 fi
+
+# Backups agendados nunca executam codigo da arvore do servico como root.
+# Copias root-only e uma frase em arquivo proprio isolam o cron do usuario zap.
+BACKUP_LIB=/usr/local/lib/assistente-zap
+BACKUP_DEST=/var/backups/assistente-zap
+install -d -m 0700 -o root -g root "$BACKUP_LIB"
+install -d -m 0750 -o root -g "$APP_USER" "$BACKUP_DEST"
+chmod 2750 "$BACKUP_DEST"
+install -m 0700 -o root -g root "$APP_DIR/scripts/backup.sh" "$BACKUP_LIB/backup.sh"
+install -m 0700 -o root -g root "$APP_DIR/scripts/verify-backup.sh" "$BACKUP_LIB/verify-backup.sh"
+cat > /etc/assistente-zap-backup.env <<EOF
+APP_DIR=$(printf '%q' "$APP_DIR")
+DATA_DIR=$(printf '%q' "$APP_DIR/data")
+BACKUP_DIR=$(printf '%q' "$BACKUP_DEST")
+BACKUP_SCRIPT=$(printf '%q' "$BACKUP_LIB/backup.sh")
+BACKUP_PASSPHRASE=$(printf '%q' "$BACKUP_PASS")
+EOF
+chown root:root /etc/assistente-zap-backup.env
+chmod 600 /etc/assistente-zap-backup.env
+cat > /usr/local/sbin/link-backup <<'EOF'
+#!/bin/bash
+set -euo pipefail
+umask 027
+set -a
+source /etc/assistente-zap-backup.env
+set +a
+exec /usr/bin/bash /usr/local/lib/assistente-zap/backup.sh "$@"
+EOF
+cat > /usr/local/sbin/link-backup-verify <<'EOF'
+#!/bin/bash
+set -euo pipefail
+umask 027
+set -a
+source /etc/assistente-zap-backup.env
+set +a
+exec /usr/bin/bash /usr/local/lib/assistente-zap/verify-backup.sh "$@"
+EOF
+chmod 0700 /usr/local/sbin/link-backup /usr/local/sbin/link-backup-verify
+chown root:root /usr/local/sbin/link-backup /usr/local/sbin/link-backup-verify
 
 if [[ "$SKIP_NGINX" == "1" ]]; then
   info "Sem Nginx: expondo a API direto na porta $PORT"
@@ -212,6 +253,36 @@ EOF
 chmod 0440 /etc/sudoers.d/assistente-zap-reboot
 visudo -cf /etc/sudoers.d/assistente-zap-reboot >/dev/null || rm -f /etc/sudoers.d/assistente-zap-reboot
 
+# Reinicios seguros para o agente: wrappers root-owned e fixos. O usuario do
+# bot nao recebe permissao de systemctl generico nem de shell arbitrario.
+info "Liberando reinicios seguros para o agente"
+cat > /usr/local/sbin/link-restart-service <<'EOF'
+#!/bin/sh
+exec /usr/bin/systemctl restart assistente-zap --no-block
+EOF
+cat > /usr/local/sbin/link-restart-stt <<'EOF'
+#!/bin/sh
+exec /usr/bin/systemctl restart assistente-zap-stt --no-block
+EOF
+chmod 0755 /usr/local/sbin/link-restart-service /usr/local/sbin/link-restart-stt
+chown root:root /usr/local/sbin/link-restart-service /usr/local/sbin/link-restart-stt
+cat > /etc/sudoers.d/assistente-zap-agent <<EOF
+$APP_USER ALL=(root) NOPASSWD: /usr/local/sbin/link-restart-service
+$APP_USER ALL=(root) NOPASSWD: /usr/local/sbin/link-restart-stt
+EOF
+chmod 0440 /etc/sudoers.d/assistente-zap-agent
+visudo -cf /etc/sudoers.d/assistente-zap-agent >/dev/null || rm -f /etc/sudoers.d/assistente-zap-agent
+
+# Watchdog independente do backend: se a API travar, ele reinicia somente o
+# servico assistente-zap. Nunca altera configuracao, dados ou firewall.
+info "Instalando watchdog independente do backend"
+install -m 0755 "$APP_DIR/deploy/watchdog/link-zap-watchdog.sh" /usr/local/sbin/link-zap-watchdog
+install -m 0644 "$APP_DIR/deploy/assistente-zap-watchdog.service" /etc/systemd/system/assistente-zap-watchdog.service
+install -m 0644 "$APP_DIR/deploy/assistente-zap-watchdog.timer" /etc/systemd/system/assistente-zap-watchdog.timer
+systemctl daemon-reload
+systemctl enable --now assistente-zap-watchdog.timer >/dev/null
+ok "watchdog ativo (reinicio seguro apos duas falhas de healthcheck)"
+
 if [[ "$SKIP_NGINX" != "1" ]]; then
   info "Configurando Nginx na porta 80"
   apt-get install -y nginx
@@ -249,7 +320,7 @@ if [[ -n "$BACKUP_PASS" ]]; then
   cat > /etc/cron.d/assistente-zap-backup <<EOF
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin
-0 3 * * * root BACKUP_STOP_SERVICE=1 BACKUP_PASSPHRASE='$BACKUP_PASS' /usr/bin/env bash $APP_DIR/scripts/backup.sh >> /var/log/zap-backup.log 2>&1
+0 3 * * * root /usr/local/sbin/link-backup >> /var/log/zap-backup.log 2>&1
 EOF
   chmod 600 /etc/cron.d/assistente-zap-backup
   ok "backup diario agendado"
@@ -274,8 +345,7 @@ fi
 
 if [[ -n "$BACKUP_PASS" ]]; then
   info "Testando backup e restauracao"
-  if BACKUP_PASSPHRASE="$BACKUP_PASS" APP_DIR="$APP_DIR" DATA_DIR="$APP_DIR/data" \
-      bash "$APP_DIR/scripts/verify-backup.sh"; then
+  if /usr/local/sbin/link-backup-verify; then
     ok "backup e restauracao validados"
   else
     echo "aviso: o teste de backup falhou (o servico continua no ar). Veja a saida acima." >&2
@@ -287,7 +357,7 @@ ok "Instalacao concluida"
 echo "  Painel/API:   $URL"
 echo "  Health:       $URL/health"
 echo "  Senha admin:  $APP_DIR/.env (ADMIN_PASSWORD)"
-echo "  Backup:       diario 03:00, criptografado -> $APP_DIR/backups"
+echo "  Backup:       diario 03:00, criptografado -> $BACKUP_DEST"
 echo "  Frase backup: $APP_DIR/.env (BACKUP_PASSPHRASE) - guarde FORA da VPS"
 echo "  Logs:         journalctl -u assistente-zap -f"
 echo "  Restaurar:    bash $APP_DIR/scripts/restore.sh <arquivo.tar.gz.enc>"

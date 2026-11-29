@@ -1,0 +1,12 @@
+[Unit]
+Description=Verifica a saude do Assistente do Zap a cada minuto
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=10s
+Persistent=true
+Unit=assistente-zap-watchdog.service
+
+[Install]
+WantedBy=timers.target

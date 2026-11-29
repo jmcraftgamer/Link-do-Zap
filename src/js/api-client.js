@@ -4,6 +4,7 @@
 const http = require('http');
 const https = require('https');
 const { URL } = require('url');
+const { redactText } = require('./agent-security');
 
 function trimSlash(url) {
   return String(url || '').replace(/\/+$/, '');
@@ -39,8 +40,11 @@ function createHttpClient(options) {
       headers['Content-Length'] = Buffer.byteLength(payload);
     }
     const mod = url.protocol === 'https:' ? https : http;
-    const timeoutMs = Number(requestOptions && requestOptions.timeoutMs) ||
-      Number(options.timeoutMs) || DEFAULT_TIMEOUT_MS;
+    const configuredTimeout = requestOptions && requestOptions.timeoutMs !== undefined
+      ? requestOptions.timeoutMs
+      : (options.timeoutMs !== undefined ? options.timeoutMs : DEFAULT_TIMEOUT_MS);
+    const parsedTimeout = Number(configuredTimeout);
+    const timeoutMs = Number.isFinite(parsedTimeout) ? Math.max(0, parsedTimeout) : DEFAULT_TIMEOUT_MS;
 
     return new Promise((resolve, reject) => {
       const req = mod.request(
@@ -62,7 +66,7 @@ function createHttpClient(options) {
             }
             if (res.statusCode === 401 && !(requestOptions && requestOptions.skipAuthEvent)) onUnauthorized();
             if (res.statusCode >= 400) {
-              const err = new Error((parsed && parsed.error) || `HTTP ${res.statusCode}`);
+              const err = new Error(redactText((parsed && parsed.error) || `HTTP ${res.statusCode}`));
               err.status = res.statusCode;
               err.body = parsed;
               return reject(err);
@@ -72,7 +76,7 @@ function createHttpClient(options) {
         }
       );
       req.on('error', reject);
-      req.setTimeout(timeoutMs, () => {
+      if (timeoutMs > 0) req.setTimeout(timeoutMs, () => {
         req.destroy(new Error('tempo esgotado ao falar com o servidor'));
       });
       if (payload != null) req.write(payload);
@@ -313,10 +317,11 @@ function createRemoteApi(options) {
 
     // ---------------------------------------------------------- agente
     agentChat: (payload) => httpClient.post(api('/agent/chat'), payload || {},
-      { timeoutMs: HEAVY_TIMEOUT_MS }),
+      { timeoutMs: 0 }),
 
     // ---------------------------------------------------------- dados
     loadZaps: () => httpClient.get(api('/zaps')),
+    loadZapLogs: (zapId, limit) => httpClient.get(api(`/zaps/${encodePath(zapId)}/logs${limit ? `?limit=${encodeURIComponent(limit)}` : ''}`)),
     saveZaps: (data, opts) => httpClient.put(api('/zaps'), { zaps: data, allowEmpty: !!(opts && opts.allowEmpty) })
       .then((r) => ({ ok: true, ...r })),
     billingSave: (zapId, data) => httpClient.put(api(`/zaps/${encodePath(zapId)}/billing`), data || {}),
@@ -342,13 +347,14 @@ function createRemoteApi(options) {
     onWhatsAppStatus: (cb) => subscribe('whatsapp-status', cb),
     onWhatsAppMessage: (cb) => subscribe('whatsapp-message', cb),
     onWhatsAppTyping: (cb) => subscribe('whatsapp-typing', cb),
-    onWhatsAppLog: (cb) => subscribe('whatsapp-log', cb),
+    onZapLog: (cb) => subscribe('zap-log', cb),
     onWhatsAppContactsUpdated: (cb) => subscribe('whatsapp-contacts-updated', cb),
     onServerTerminalLog: (cb) => subscribe('server-terminal-log', cb),
     onServerTerminalCleared: (cb) => subscribe('server-terminal-cleared', cb),
     onServerPowerUpdated: (cb) => subscribe('server-power-updated', cb),
     onAutoMsgLog: (cb) => subscribe('auto-msg-log', cb),
     onAutoMsgUpdate: (cb) => subscribe('auto-msg-update', cb),
+    onAgentProgress: (cb) => subscribe('agent-progress', cb),
     onConnectionChange: (cb) => subscribe('connection', cb),
     onAuthExpired: (cb) => subscribe('auth-expired', cb),
 

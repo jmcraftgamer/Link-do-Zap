@@ -14,7 +14,7 @@ set -euo pipefail
 
 APP_DIR="${APP_DIR:-/opt/assistente-zap}"
 DATA_DIR="${DATA_DIR:-$APP_DIR/data}"
-DEST="${1:-$APP_DIR/backups}"
+DEST="${1:-${BACKUP_DIR:-$APP_DIR/backups}}"
 KEEP="${KEEP:-7}"
 SERVICE="${SERVICE:-assistente-zap}"
 STOP_SERVICE="${BACKUP_STOP_SERVICE:-1}"

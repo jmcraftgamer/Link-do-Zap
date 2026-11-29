@@ -9,11 +9,81 @@
 // qualquer Zap configurado (fallback em sequencia).
 // ============================================================
 const AIResponder = require('./ai-responder');
+const crypto = require('crypto');
+const { redactSecrets, redactText, TOOL_RISK, guardTool, isConfirmationReply, isCancellationReply } = require('./agent-security');
+const { selectSkill } = require('./agent-skills');
+const { createSecurityTools, createBillingTools } = require('./agent-tools');
 
-const MAX_STEPS = 8;
-const MAX_HISTORY = 16;
+const MAX_STEPS = 40;
+const MAX_HISTORY = 40;
+const MAX_HISTORY_CHARS = 24000;
 const PAIRING_WAIT_MS = 60000;
 const PAIRING_POLL_MS = 1000;
+const MODEL_ATTEMPT_TIMEOUT_MS = 180000;
+const CONFIRMATION_TTL_MS = 10 * 60 * 1000;
+
+function canonicalArgs(value) {
+  if (Array.isArray(value)) return value.map(canonicalArgs);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonicalArgs(value[key])]));
+  }
+  return value;
+}
+
+function argsHash(value) {
+  return crypto.createHash('sha256').update(JSON.stringify(canonicalArgs(value || {}))).digest('hex');
+}
+
+const TOOL_GUIDE = {
+  list_zaps: 'lista Zaps e situacao',
+  add_zap: 'cria Zap {name, phone}',
+  update_zap: 'altera Zap {zap, ...campos}',
+  delete_zap: 'exclui Zap {zap}; exige confirmacao',
+  block_contact: 'bloqueia contato {zap, number}',
+  unblock_contact: 'desbloqueia contato {zap, number}',
+  list_blocked: 'lista bloqueados {zap}',
+  block_all_existing: 'bloqueia todos os contatos existentes {zap}; exige confirmacao',
+  add_training: 'cria treinamento {zap, title, content}',
+  list_trainings: 'lista treinamentos {zap}',
+  delete_training: 'exclui treinamento {zap, trainingId}; exige confirmacao',
+  send_message: 'envia mensagem {zap, number, texto}; exige confirmacao',
+  get_stats: 'estatisticas de hoje {zap?}',
+  search_contacts: 'procura contato {query}',
+  server_status: 'resumo do servidor',
+  server_command: 'comandos somente leitura {comando: status|zaps|ping|ajuda}',
+  restart_server: 'reinicia a VPS; exige confirmacao',
+  restart_vps: 'reinicia a VPS; exige confirmacao',
+  restart_backend_service: 'reinicia somente o backend; exige confirmacao',
+  pairing_code: 'gera codigo de pareamento {zap}',
+  system_health_report: 'relatorio completo de saude, RAM, disco, Zaps, audio, backup e upgrade',
+  diagnose_server: 'diagnostica causas sem alterar nada {focus?}',
+  safe_repair_plan: 'mostra correcoes permitidas sem executar',
+  server_resources: 'RAM, swap, disco, CPU e uptime',
+  upgrade_assessment: 'avalia necessidade futura de upgrade',
+  recent_server_errors: 'erros recentes do servidor {limit?}',
+  server_log_summary: 'resumo operacional do log do servidor',
+  zap_health: 'saude dos Zaps e sessoes {zap?}',
+  zap_log_summary: 'resumo do log de cada Zap sem contedo das conversas {zap?, limit?}',
+  audio_health: 'fila, motor STT, metricas e falhas de audio',
+  retry_failed_audio: 'recoloca audios da DLQ na fila {limit?}',
+  provider_health: 'provedores, chaves configuradas e modelos sem expor segredos',
+  backup_health: 'idade, tamanho e integridade dos backups',
+  config_health: 'integridade das configuracoes sem expor conteudo',
+  connectivity_health: 'conexao com VPS, sincronizacao e healthcheck',
+  whatsapp_sessions: 'estado das sessoes WhatsApp',
+  explain_error: 'explica causa de um erro {query}; nao corrige',
+  reconnect_zap: 'reconecta um Zap {zap}',
+  reconnect_all_zaps: 'reconecta todos os Zaps desconectados',
+  sync_server_config: 'sincroniza configuracoes com a VPS',
+  restart_transcription_service: 'reinicia o servico seguro de transcricao',
+  resume_server: 'liga o bot; exige confirmacao',
+  pause_server: 'desliga o bot; exige confirmacao',
+  billing_monthly_summary: 'faturamento esperado, recebido e pendente do mes',
+  billing_overdue: 'ranking de atrasos {zap?}',
+  billing_upcoming: 'proximos vencimentos {days?, zap?}',
+  billing_payment_history: 'historico de pagamentos sem assinaturas {limit?, zap?}',
+  billing_zap_detail: 'faturas e pagamentos de um Zap {zap}'
+};
 
 class AppAgent {
   constructor(deps) {
@@ -32,8 +102,23 @@ class AppAgent {
     this.requestServerPairing = deps.requestServerPairing;
     this.getServerPairingCodes = deps.getServerPairingCodes;
     this.isServerMode = deps.isServerMode;
+    this.getResources = deps.getResources;
+    this.getServerLogs = deps.getServerLogs;
+    this.getZapLogs = deps.getZapLogs;
+    this.getAudioHealth = deps.getAudioHealth;
+    this.retryFailedAudio = deps.retryFailedAudio;
+    this.getConfigHealth = deps.getConfigHealth;
+    this.getBackupHealth = deps.getBackupHealth;
+    this.getBillingLedger = deps.getBillingLedger;
+    this.restartBackendService = deps.restartBackendService;
+    this.restartTranscriptionService = deps.restartTranscriptionService;
+    this.emitProgress = deps.emitProgress;
+    this.now = typeof deps.now === 'function' ? deps.now : () => new Date();
+    this.random = typeof deps.random === 'function' ? deps.random : Math.random;
     this.pairingWaitMs = Number.isFinite(Number(deps.pairingWaitMs)) ? Number(deps.pairingWaitMs) : PAIRING_WAIT_MS;
     this.pairingPollMs = Number.isFinite(Number(deps.pairingPollMs)) ? Number(deps.pairingPollMs) : PAIRING_POLL_MS;
+    this.modelAttemptTimeoutMs = Number.isFinite(Number(deps.modelAttemptTimeoutMs)) ? Math.max(1000, Number(deps.modelAttemptTimeoutMs)) : MODEL_ATTEMPT_TIMEOUT_MS;
+    this.pendingConfirmations = new Map();
     this.log = deps.log || function () {};
   }
 
@@ -49,16 +134,17 @@ class AppAgent {
   findZap(ref, zaps) {
     const r = String(ref == null ? '' : ref).trim().toLowerCase();
     if (!r) return null;
-    let z = zaps.find(x => String(x.id) === r);
-    if (z) return z;
-    z = zaps.find(x => String(x.name || '').toLowerCase() === r);
-    if (z) return z;
+    const list = Array.isArray(zaps) ? zaps : [];
+    const idMatches = list.filter(x => String(x.id).toLowerCase() === r);
+    if (idMatches.length === 1) return idMatches[0];
+    const nameMatches = list.filter(x => String(x.name || '').trim().toLowerCase() === r);
+    if (nameMatches.length === 1) return nameMatches[0];
     const digits = r.replace(/\D/g, '');
-    if (digits.length >= 8) {
-      z = zaps.find(x => String(x.phone || '').replace(/\D/g, '').includes(digits));
-      if (z) return z;
+    if (digits.length >= 10) {
+      const phoneMatches = list.filter(x => String(x.phone || '').replace(/\D/g, '') === digits);
+      if (phoneMatches.length === 1) return phoneMatches[0];
     }
-    return zaps.find(x => String(x.name || '').toLowerCase().includes(r)) || null;
+    return null;
   }
 
   zapSummary(z, store) {
@@ -170,55 +256,53 @@ class AppAgent {
     return lines.join('\n');
   }
 
-  buildSystemPrompt(state, mentions) {
+  buildSystemPrompt(state, mentions, skill, providerLabel) {
     const mentionLines = (mentions || []).map(m =>
       `- ${m.token} -> nome: ${m.name || 'n/d'}, numero: ${m.number || 'NAO RESOLVIDO (use search_contacts)'}`);
     const mentionBlock = mentionLines.length
       ? `\n## MENCOES @ NA MENSAGEM DA PESSOA\n${mentionLines.join('\n')}\n`
       : '';
 
+    const skillBlock = skill ? `\n${skill.instructions}\n` : '';
+    const providerBlock = `\n## PROVEDOR SELECIONADO PARA ESTA TAREFA\n${providerLabel || 'Todos os provedores com chave'}. O sistema escolhe um modelo aleatorio dentro dessa selecao e troca para o proximo modelo disponivel se houver erro.\n`;
+
     return `Voce e o AGENTE OFICIAL do app "Assistente do Zap" (Link do WhatsApp). Voce conversa com o dono do app no ChatBox do Dashboard e CONTROLA O APP INTEIRO pelas ferramentas.
 
-Sempre responda em PORTUGUES DO BRASIL, direto e educado. Sem emojis excessivos.
-
+Sempre responda em PORTUGUES DO BRASIL, direto, preciso e educado. Sem emojis excessivos.
+Antes de agir, faca um diagnostico interno, compare as evidencias e escolha a acao mais segura. Nao exponha raciocinio oculto; quando util, inclua um "plan" curto no JSON da ferramenta.
+${providerBlock}${skillBlock}
 ${state}
 ${mentionBlock}
 ## COMO USAR FERRAMENTAS
-Quando precisar executar uma acao no app ou buscar dados, responda APENAS com um JSON puro (sem texto fora do JSON, sem markdown):
-{"tool": "nome_da_ferramenta", "args": {...}}
+Quando precisar executar uma acao ou buscar dados atuais, responda APENAS com um JSON puro (sem texto fora do JSON, sem markdown):
+{"tool": "nome_da_ferramenta", "args": {...}, "plan": "resumo curto do que sera feito"}
 
 Depois voce recebe o RESULTADO da ferramenta e ai sim responde em texto normal para a pessoa, confirmando o que foi feito.
-NUNCA invente resultados: so afirme algo que veio no RESULTADO.
-Se a ferramenta retornar ok:false, explique o problema e, se possivel, tente corrigir com outra ferramenta.
+NUNCA invente resultados: so afirme algo que veio no RESULTADO. Nao finja ter reiniciado, corrigido, pago ou conectado nada.
+Se a ferramenta retornar ok:false, explique o problema e, se possivel, tente outra ferramenta segura.
+Se retornar needsConfirmation:true, pare e PECA confirmacao clara; nao tente contornar a protecao.
 
 ## FERRAMENTAS DISPONIVEIS
-1. list_zaps {} - lista todos os Zaps com situacao
-2. add_zap {"name": "nome", "phone": "5511999999999"} - cria um Zap novo
-3. update_zap {"zap": "id ou nome", "enabled": true, "autoReply": true, "instantReply": false, "personality": "padrao|vendedor|atendente|especialista", "area": "texto", "name": "novo nome"} - altera um Zap (so envie o que mudar)
-4. delete_zap {"zap": "id ou nome"} - apaga um Zap e seus treinamentos
-5. block_contact {"zap": "id ou nome", "number": "5511999999999"} - bloqueia um numero nesse Zap (a IA nao responde mais a ele)
-6. unblock_contact {"zap": "id ou nome", "number": "5511999999999"} - desbloqueia
-7. list_blocked {"zap": "id ou nome"} - lista numeros bloqueados do Zap
-8. add_training {"zap": "id ou nome", "title": "titulo", "content": "conteudo"} - cria um treinamento (conhecimento para a IA do Zap)
-9. list_trainings {"zap": "id ou nome"} - lista treinamentos
-10. delete_training {"zap": "id ou nome", "trainingId": "id"} - apaga um treinamento
-11. send_message {"zap": "id ou nome", "number": "5511999999999", "texto": "mensagem"} - envia uma mensagem manualmente por um Zap (precisa estar conectado)
-12. get_stats {"zap": "id ou nome"} - estatisticas de hoje (opcional: sem zap = todas)
-13. search_contacts {"query": "nome ou numero"} - procura contatos nas conversas dos Zaps (para achar o numero antes de enviar ou bloquear)
-14. server_status {} - estado geral do servidor/VPS (uptime, zaps conectados, RAM, disco, modo)
-15. server_command {"comando": "status|zaps|ligar|desligar|conectar <zap>|desconectar <zap>|sincronizar|limpar|ping"} - executa um comando do painel do servidor
-16. restart_server {} - reinicia a VPS (ela volta sozinha em cerca de 1 minuto)
-17. pairing_code {"zap": "id ou nome"} - gera o codigo de pareamento do WhatsApp de um Zap e devolve para a pessoa digitar no celular
+${this.toolGuide()}
 
 Regras:
 - Para mandar mensagem ou bloquear, se voce so tem o NOME da pessoa (@maria), use search_contacts primeiro para achar o numero.
-- "zap" pode ser o id ou o nome (parcial serve).
-- Perguntas sobre o app, numeros e funcionamento: responda direto usando o estado acima; use get_stats quando precisar de contagem atual.
-- Pode executar VARIAS ferramentas em sequencia se a pedir (ex: criar 3 Zaps).
-- Acoes destrutivas (delete_zap, delete_training) execute apenas quando a pessoa pedir claramente.
-- restart_server execute SOMENTE quando a pessoa pedir claramente para reiniciar a VPS/servidor. Confirme antes com uma pergunta se houver duvida.
-- Para conectar um Zap desconectado, use pairing_code e entregue o codigo para a pessoa com as instrucoes.
+- "zap" deve ser o id, o nome exato ou o telefone completo; referencias ambigua ou parcial nao sao aceitas.
+- Perguntas sobre o app: responda usando o estado; use ferramentas para dados atuais de servidor, audio, backups ou pagamentos.
+- Pode executar VARIAS ferramentas em sequencia para tarefas longas. Nao existe timeout total de pensamento; evite repetir a mesma chamada sem progresso.
+- Acoes destrutivas, envio externo, pausa e reinicio sempre geram uma confirmacao descartavel vinculada a acao e ao alvo. Nunca trate um boolean do cliente como autorizacao.
+- Para diagnostico de servidor, comece por diagnose_server ou safe_repair_plan. Eles nao alteram nada.
+- Para saude do sistema, use system_health_report e upgrade_assessment; se audio estiver com falha, use audio_health.
+- Para faturamento, use somente ferramentas billing_*; nunca altere faturas ou pagamentos.
+- Nunca use shell arbitrario nem tente editar .env, chaves, firewall, portas, pacotes, usuarios ou apagar arquivos.
+- Para conectar um Zap desconectado, use reconnect_zap; se precisar de pareamento novo, use pairing_code e entregue o codigo com as instrucoes.
 - Se a pessoa mandar uma imagem, descreva/analise a imagem com o texto dela.`;
+  }
+
+  toolGuide() {
+    return Object.entries(TOOL_GUIDE)
+      .map(([name, description]) => `- ${name} [${TOOL_RISK[name] || 'read'}] - ${description}`)
+      .join('\n');
   }
 
   // ----------------------------------------------------------
@@ -233,7 +317,12 @@ Regras:
       try {
         const obj = JSON.parse(t.slice(start, end + 1));
         if (obj && typeof obj.tool === 'string') {
-          return { tool: obj.tool, args: (obj.args && typeof obj.args === 'object') ? obj.args : {} };
+          return {
+            tool: obj.tool,
+            args: (obj.args && typeof obj.args === 'object') ? obj.args : {},
+            plan: String(obj.plan || '').slice(0, 500),
+            reason: String(obj.reason || '').slice(0, 500)
+          };
         }
       } catch (_) {}
     }
@@ -245,7 +334,7 @@ Regras:
       if (am) {
         try { args = JSON.parse(am[1]); } catch (_) {}
       }
-      return { tool: tm[1], args };
+      return { tool: tm[1], args, plan: '', reason: '' };
     }
     return null;
   }
@@ -253,20 +342,130 @@ Regras:
   // ----------------------------------------------------------
   // Ferramentas
   // ----------------------------------------------------------
-  async execute(name, args) {
-    const fn = this._tools[String(name || '').toLowerCase()];
+  _pruneConfirmations() {
+    const now = this.now().getTime();
+    for (const [token, pending] of this.pendingConfirmations) {
+      if (pending.expiresAt <= now) this.pendingConfirmations.delete(token);
+    }
+    while (this.pendingConfirmations.size > 20) {
+      this.pendingConfirmations.delete(this.pendingConfirmations.keys().next().value);
+    }
+  }
+
+  _latestConfirmation() {
+    this._pruneConfirmations();
+    return [...this.pendingConfirmations.values()].sort((a, b) => b.createdAt - a.createdAt)[0] || null;
+  }
+
+  _prepareConfirmation(payload, message) {
+    const token = String((payload && payload.confirmationToken) || '').trim();
+    if (token) {
+      this._pruneConfirmations();
+      const pending = this.pendingConfirmations.get(token);
+      if (!pending) return { invalid: true };
+      if (isCancellationReply(message)) {
+        this.pendingConfirmations.delete(token);
+        return { cancelled: true };
+      }
+      return { pending };
+    }
+    const latest = this._latestConfirmation();
+    if (!latest) return null;
+    if (isCancellationReply(message)) {
+      this.pendingConfirmations.delete(latest.token);
+      return { cancelled: true };
+    }
+    if (isConfirmationReply(message)) return { pending: latest };
+    return null;
+  }
+
+  _confirmationSummary(tool, args) {
+    if (args.zap != null) {
+      const zap = this.findZap(args.zap, this.loadZaps());
+      return `${tool} no Zap ${zap ? zap.name || zap.id : args.zap}`;
+    }
+    if (tool === 'send_message') return `enviar mensagem para ${args.number || args.phone || 'o contato informado'}`;
+    if (tool === 'restart_vps' || tool === 'restart_server') return 'reiniciar a VPS';
+    if (tool === 'restart_backend_service') return 'reiniciar somente o backend';
+    if (tool === 'pause_server') return 'pausar o servidor';
+    if (tool === 'resume_server') return 'retomar o servidor';
+    return tool;
+  }
+
+  _createConfirmation(tool, args) {
+    this._pruneConfirmations();
+    const now = this.now();
+    const token = crypto.randomBytes(24).toString('base64url');
+    const pending = {
+      token,
+      tool,
+      args: canonicalArgs(args),
+      hash: argsHash(args),
+      summary: this._confirmationSummary(tool, args),
+      createdAt: now.getTime(),
+      expiresAt: now.getTime() + CONFIRMATION_TTL_MS
+    };
+    this.pendingConfirmations.set(token, pending);
+    return {
+      token,
+      tool,
+      args: redactSecrets(pending.args, { maxString: 2000 }),
+      summary: pending.summary,
+      expiresAt: new Date(pending.expiresAt).toISOString()
+    };
+  }
+
+  _normalizeToolArgs(name, args) {
+    const safeArgs = args && typeof args === 'object' && !Array.isArray(args) ? { ...args } : {};
+    if (safeArgs.zap != null && this.loadZaps) {
+      const zap = this.findZap(safeArgs.zap, this.loadZaps());
+      if (!zap) return { error: 'Zap nao encontrado ou referencia ambigua. Informe o ID ou o nome exato.' };
+      safeArgs.zap = String(zap.id);
+    }
+    return { args: safeArgs };
+  }
+
+  async execute(name, args, context = {}) {
+    const normalized = String(name || '').toLowerCase();
+    const fn = this._tools[normalized];
     if (!fn) {
       return { ok: false, error: `Ferramenta desconhecida: ${name}. Disponiveis: ${Object.keys(this._tools).join(', ')}` };
     }
-    try {
-      return await fn.call(this, args || {});
-    } catch (e) {
-      return { ok: false, error: e.message || String(e) };
+    const normalizedArgs = this._normalizeToolArgs(normalized, args);
+    if (normalizedArgs.error) return { ok: false, error: normalizedArgs.error };
+    const safeArgs = normalizedArgs.args;
+    if (context.confirmation && context.confirmation.verified === true) {
+      this._pruneConfirmations();
+      const pending = this.pendingConfirmations.get(context.confirmation.token);
+      if (!pending || pending.tool !== normalized || pending.hash !== argsHash(safeArgs)) {
+        return { ok: false, needsConfirmation: true, error: 'A confirmacao e invalida, expirou ou nao corresponde a acao solicitada.' };
+      }
+      this.pendingConfirmations.delete(pending.token);
     }
+    const blocked = guardTool(normalized, safeArgs, context);
+    if (blocked) {
+      if (blocked.needsConfirmation) {
+        return { ...blocked, confirmation: this._createConfirmation(normalized, safeArgs) };
+      }
+      return blocked;
+    }
+    try {
+      const result = await fn.call(this, safeArgs);
+      return redactSecrets(result, { maxString: 6000 });
+    } catch (e) {
+      return { ok: false, error: redactText(e.message || String(e)) };
+    }
+  }
+
+  agentAction(input = {}) {
+    return this.execute(input.action, input, { message: input.message || '', trustedUserAction: input.userConfirmed === true });
   }
 
   get _tools() {
     return {
+      ...createSecurityTools(this),
+      ...createBillingTools(this),
+
       list_zaps: async () => {
         const zaps = this.loadZaps();
         return { ok: true, zaps: zaps.map(z => this.zapSummary(z)) };
@@ -398,54 +597,36 @@ Regras:
         const z = this.findZap(a.zap, zaps);
         if (!z) return { ok: false, error: `Zap nao encontrado: ${a.zap}` };
         if (!Array.isArray(z.blockedContacts)) z.blockedContacts = [];
+        const contacts = new Map();
+        const addChat = (chatId) => {
+          const raw = String(chatId || '').trim();
+          if (!raw || /@(?:g\.us|broadcast|newsletter|lid)$/i.test(raw)) return;
+          if (!/^(?:\+?\d{10,15})(?:@(?:s\.whatsapp\.net|c\.us))?$/i.test(raw)) return;
+          const number = raw.replace(/\D/g, '');
+          if (number.length >= 10 && number.length <= 15) contacts.set(number, raw);
+        };
+        try {
+          if (this.whatsapp && typeof this.whatsapp.getConversations === 'function') {
+            for (const conversation of this.whatsapp.getConversations(String(z.id)) || []) addChat(conversation && conversation.chatId);
+          }
+        } catch (_) {}
+        try {
+          const store = this.getStore ? this.getStore() : null;
+          for (const conversation of (store && Array.isArray(store.conversations) ? store.conversations : [])) {
+            if (String(conversation.zapId) === String(z.id)) addChat(conversation.chatId);
+          }
+        } catch (_) {}
+        const blockedSet = new Set(z.blockedContacts.map(value => String(value).replace(/\D/g, '')));
         let added = 0;
-        const fs = require('fs');
-        const path = require('path');
-        // Mesma pasta de dados do backend (LINK_DATA_DIR na VPS) e do modo local.
-        const { createPaths } = require('../core/paths');
-        const dataDir = createPaths({
-          getApp: () => {
-            try { return require('electron').app; } catch (_) { return null; }
-          }
-        }).getDataDir();
-        const memoDir = path.join(dataDir, 'memorias', String(z.id));
-        const blockedSet = new Set(z.blockedContacts.map(b => String(b).replace(/\D/g, '').replace(/^55/, '')));
-        try {
-          if (fs.existsSync(memoDir)) {
-            for (const file of fs.readdirSync(memoDir)) {
-              try {
-                const content = fs.readFileSync(path.join(memoDir, file), 'utf8');
-                const nums = content.match(/\b(\+?\d{10,14})\b/g) || [];
-                for (const n of nums) {
-                  const clean = n.replace(/\D/g, '');
-                  if (clean.length >= 10) blockedSet.add(clean);
-                }
-              } catch (_) {}
-            }
-          }
-        } catch (_) {}
-        try {
-          const convFile = path.join(dataDir, 'conversations.json');
-          if (fs.existsSync(convFile)) {
-            const data = JSON.parse(fs.readFileSync(convFile, 'utf8'));
-            if (Array.isArray(data)) {
-              for (const item of data) {
-                if (item && item.zapId === String(z.id) && item.contact && item.contact.id) {
-                  const clean = String(item.contact.id).replace(/\D/g, '').replace(/^55/, '');
-                  if (clean.length >= 10) blockedSet.add(clean);
-                }
-              }
-            }
-          }
-        } catch (_) {}
-        for (const num of blockedSet) {
-          if (!z.blockedContacts.some(b => String(b).replace(/\D/g, '').replace(/^55/, '') === num)) {
-            z.blockedContacts.push(num);
+        for (const number of contacts.keys()) {
+          if (!blockedSet.has(number)) {
+            z.blockedContacts.push(number);
+            blockedSet.add(number);
             added++;
           }
         }
         this.saveZaps(zaps);
-        return { ok: true, zap: z.name, adicionados: added, totalBloqueados: z.blockedContacts.length };
+        return { ok: true, zap: z.name, encontrados: contacts.size, adicionados: added, totalBloqueados: z.blockedContacts.length };
       },
 
       add_training: async (a) => {
@@ -571,9 +752,9 @@ Regras:
         const cmd = String(a.comando || a.command || '').trim().toLowerCase();
         if (!cmd) return { ok: false, error: 'Informe o comando (comando).' };
         const root = cmd.split(/\s+/)[0];
-        const allowed = ['status', 'zaps', 'listar', 'ligar', 'desligar', 'conectar', 'desconectar', 'sincronizar', 'limpar', 'ping', 'ajuda', 'help'];
+        const allowed = ['status', 'zaps', 'listar', 'ping', 'ajuda', 'help'];
         if (!allowed.includes(root)) {
-          return { ok: false, error: `Comando nao permitido: "${root}". Permitidos: ${allowed.join(', ')}` };
+          return { ok: false, error: `Comando de leitura nao permitido: "${root}". Use as ferramentas especificas para alterar a operacao. Permitidos: ${allowed.join(', ')}` };
         }
         const out = await this.runServerCommand(cmd);
         const saida = String((out && (out.saida || out.error)) || '').slice(0, 1200) || 'Comando executado. Veja o terminal do painel do servidor.';
@@ -684,9 +865,10 @@ Regras:
   // ----------------------------------------------------------
   // Chamada ao modelo (chaves do app + APIs de TODOS os Zaps)
   // ----------------------------------------------------------
-  async callModels(messages) {
+  async callModels(messages, options = {}) {
     const providersData = (this.getProviders && this.getProviders()) || [];
-    const tryList = [];
+    const selectedProviderId = options.providerId && options.providerId !== 'all' ? String(options.providerId) : '';
+    let tryList = [];
     const seen = new Set();
     const pushEntry = (provider, model) => {
       if (!provider || !provider.apiKey || !model) return;
@@ -711,79 +893,219 @@ Regras:
       }
     } catch (_) {}
 
+    if (selectedProviderId) {
+      if (!providersData.some(provider => String(provider.id) === selectedProviderId)) {
+        throw new Error(`Provedor selecionado nao encontrado: ${selectedProviderId}`);
+      }
+      tryList = tryList.filter(entry => String(entry.provider.id || '') === selectedProviderId);
+    }
+    for (let i = tryList.length - 1; i > 0; i--) {
+      const j = Math.floor(this.random() * (i + 1));
+      [tryList[i], tryList[j]] = [tryList[j], tryList[i]];
+    }
+
     if (!tryList.length) {
-      throw new Error('Nenhum provedor de IA com chave configurada. Configure em Provedores.');
+      throw new Error(selectedProviderId
+        ? 'Nenhum modelo com chave disponivel no provedor selecionado.'
+        : 'Nenhum provedor de IA com chave configurada. Configure em Provedores.');
     }
     let lastErr = null;
     for (const entry of tryList) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), this.modelAttemptTimeoutMs);
+      if (timer.unref) timer.unref();
       try {
-        const text = await this.ai.callAI(entry.provider, entry.model, messages);
+        if (typeof options.onAttempt === 'function') {
+          options.onAttempt({ providerId: entry.provider.id, providerName: entry.provider.name, modelId: entry.model.id });
+        }
+        const text = await this.ai.callAI(entry.provider, entry.model, messages, { signal: controller.signal });
         if (text && String(text).trim()) return String(text);
         lastErr = new Error('resposta vazia');
       } catch (e) {
-        lastErr = e;
-        this.log('warn', `Agente: falha em ${entry.provider.name}/${entry.model.id}: ${e.message}`);
+        lastErr = controller.signal.aborted
+          ? new Error(`tempo limite por tentativa excedido em ${entry.provider.name}/${entry.model.id}`)
+          : e;
+        this.log('warn', redactText(`Agente: falha em ${entry.provider.name}/${entry.model.id}: ${e.message || String(e)}`));
+      } finally {
+        clearTimeout(timer);
       }
     }
-    throw new Error('A IA não respondeu agora. Último erro: ' + (lastErr ? lastErr.message : 'desconhecido'));
+    throw new Error(redactText('A IA não respondeu agora. Último erro: ' + (lastErr ? lastErr.message : 'desconhecido')));
   }
 
   // ----------------------------------------------------------
   // Loop principal
   // ----------------------------------------------------------
-  async run(payload) {
-    const message = String((payload && payload.message) || '').trim();
-    const images = Array.isArray(payload && payload.images)
+  async run(payload, onProgress) {
+    payload = payload && typeof payload === 'object' ? payload : {};
+    const message = String(payload.message || '').trim();
+    const images = Array.isArray(payload.images)
       ? payload.images.filter(im => im && im.dataUrl).slice(0, 4)
       : [];
-    if (!message && !images.length) return { reply: 'Escreva uma mensagem para eu ajudar.', steps: [] };
+    const runId = crypto.randomBytes(16).toString('hex');
+    if (!message && !images.length && !payload.confirmationToken) return { reply: 'Escreva uma mensagem para eu ajudar.', steps: [], runId };
+
+    const emit = typeof onProgress === 'function' ? onProgress : this.emitProgress;
+    const progress = (data) => {
+      if (typeof emit !== 'function') return;
+      try { emit({ ...data, runId, at: new Date().toISOString() }); } catch (_) {}
+    };
+    progress({ phase: 'thinking', message: 'Analisando o pedido e as evidencias disponiveis.' });
+
+    const prepared = this._prepareConfirmation(payload, message);
+    if (prepared && prepared.cancelled) {
+      return { reply: 'Ação cancelada. Nenhuma alteração foi feita.', steps: [], runId, cancelled: true };
+    }
+    if (prepared && prepared.invalid) {
+      return { reply: 'Essa confirmação é inválida ou expirou. Peça a ação novamente para gerar uma nova confirmação.', steps: [], runId, error: true };
+    }
+    if (prepared && prepared.pending) {
+      const pending = prepared.pending;
+      progress({ phase: 'plan', tool: pending.tool, message: `Executando a ação confirmada: ${pending.summary}.` });
+      const result = await this.execute(pending.tool, pending.args, {
+        message,
+        confirmation: { verified: true, token: pending.token, tool: pending.tool }
+      });
+      const safeResult = redactSecrets(result, { maxString: 6000 });
+      let info = '';
+      try { info = JSON.stringify(safeResult).slice(0, 500); } catch (_) { info = safeResult.error || ''; }
+      const step = { tool: pending.tool, ok: !!(result && result.ok), plan: `Ação confirmada: ${pending.summary}`, info };
+      progress({ phase: 'tool', tool: pending.tool, ok: step.ok, message: step.ok ? 'Ação confirmada concluída.' : 'A ação confirmada falhou.' });
+      if (result && result.restarting) {
+        return { reply: result.message || 'Reinicio iniciado. A conexao pode cair por alguns segundos e voltar sozinha.', steps: [step], runId, ok: true, restarting: true };
+      }
+      if (result && result.needsConfirmation) {
+        return { reply: 'A confirmação não corresponde mais à ação. Peça novamente para gerar uma nova autorização.', steps: [step], runId, awaitingConfirmation: true, error: true };
+      }
+      return {
+        reply: result && result.ok
+          ? `Ação confirmada e executada: ${pending.summary}.`
+          : `Não foi possível executar a ação confirmada: ${result && result.error ? result.error : 'erro desconhecido'}.`,
+        steps: [step],
+        runId,
+        ok: !!(result && result.ok)
+      };
+    }
 
     const mentions = Array.isArray(payload.mentions) ? payload.mentions.slice(0, 30) : [];
     const state = this.buildState();
-    const sys = this.buildSystemPrompt(state, mentions);
+    const skill = selectSkill(message);
+    const providerId = payload.providerId && payload.providerId !== 'all' ? String(payload.providerId) : '';
+    const providers = this.getProviders ? this.getProviders() : [];
+    const selectedProvider = providerId ? providers.find(provider => String(provider.id) === providerId) : null;
+    const providerLabel = selectedProvider ? selectedProvider.name : 'Todos os provedores com chave';
+    const sys = this.buildSystemPrompt(state, mentions, skill, providerLabel);
 
     const msgs = [{ role: 'system', content: sys }];
     const history = Array.isArray(payload.history) ? payload.history.slice(-MAX_HISTORY) : [];
-    for (const h of history) {
+    let historyChars = 0;
+    const keptHistory = [];
+    for (let i = history.length - 1; i >= 0; i--) {
+      const h = history[i];
       if (!h) continue;
       const role = h.role === 'assistant' ? 'assistant' : 'user';
       const content = String(h.content || '').trim();
-      if (content) msgs.push({ role, content });
+      if (!content) continue;
+      if (keptHistory.length && historyChars + content.length > MAX_HISTORY_CHARS) break;
+      historyChars += content.length;
+      keptHistory.unshift({ role, content });
     }
+    msgs.push(...keptHistory);
     if (images.length) {
       const content = [];
       if (message) content.push({ type: 'text', text: message });
-      for (const im of images) {
-        content.push({ type: 'image_url', image_url: { url: im.dataUrl } });
-      }
+      for (const im of images) content.push({ type: 'image_url', image_url: { url: im.dataUrl } });
       msgs.push({ role: 'user', content });
     } else {
       msgs.push({ role: 'user', content: message });
     }
 
     const steps = [];
+    const repeated = new Map();
+    let correctionUsed = false;
+    let skillToolUsed = false;
+    let modelAttempt = 0;
     for (let i = 0; i < MAX_STEPS; i++) {
-      const text = await this.callModels(msgs);
-      const tool = this.parseTool(text);
-      if (!tool) {
-        return { reply: String(text).trim(), steps };
+      progress({ phase: 'thinking', step: i + 1, message: skill ? `Usando a habilidade ${skill.id} e escolhendo o proximo passo.` : 'Escolhendo o proximo passo com seguranca.' });
+      const text = await this.callModels(msgs, {
+        providerId,
+        onAttempt: (attempt) => {
+          modelAttempt++;
+          progress({ phase: 'model', step: i + 1, attempt: modelAttempt, providerName: attempt.providerName, modelId: attempt.modelId, message: `Testando ${attempt.providerName} / ${attempt.modelId}.` });
+        }
+      });
+      let tool = this.parseTool(text);
+      if (!tool && skill && skill.requiresTool && !skillToolUsed) {
+        if (!correctionUsed) {
+          correctionUsed = true;
+          msgs.push({ role: 'assistant', content: text });
+          msgs.push({ role: 'user', content: `Esta tarefa exige dados atuais. Chame a ferramenta ${skill.defaultTool} em JSON puro antes de responder.` });
+          continue;
+        }
+        tool = { tool: skill.defaultTool, args: {}, plan: `Consultar ${skill.defaultTool} para responder com dados atuais.`, reason: '' };
+      }
+      if (!tool) return { reply: String(text).trim(), steps, runId, skill: skill ? skill.id : null };
+
+      if (tool.plan) progress({ phase: 'plan', step: i + 1, tool: tool.tool, message: tool.plan });
+      const result = await this.execute(tool.tool, tool.args, { message });
+      if (skill && result && result.ok && (skill.completionTools || [skill.defaultTool]).includes(tool.tool)) skillToolUsed = true;
+      const safeResult = redactSecrets(result, { maxString: 6000 });
+      let serialized = '';
+      try { serialized = JSON.stringify(safeResult); } catch (_) { serialized = '{"ok":false,"error":"resultado invalido"}'; }
+      if (serialized.length > 30000) serialized = `${serialized.slice(0, 30000)}… [resultado truncado]`;
+      const info = serialized.slice(0, 300);
+      steps.push({ tool: tool.tool, ok: !!(result && result.ok), plan: tool.plan || '', info });
+      progress({ phase: 'tool', step: i + 1, tool: tool.tool, ok: !!(result && result.ok), message: tool.plan || `${tool.tool}: ${result && result.ok ? 'concluida' : 'falhou'}` });
+      this.log(result && result.ok ? 'info' : 'error', `Agente: ${tool.tool} -> ${result && result.ok ? 'ok' : 'falha'} (${info})`);
+
+      if (result && result.needsConfirmation) {
+        return {
+          reply: `Posso fazer isso, mas primeiro confirme a ação exata: ${result.confirmation ? result.confirmation.summary : tool.tool}.`,
+          steps,
+          runId,
+          awaitingConfirmation: true,
+          confirmation: result.confirmation || null,
+          skill: skill ? skill.id : null
+        };
+      }
+      if (result && result.restarting) {
+        return {
+          reply: result.message || 'Reinicio iniciado. A conexao pode cair por alguns segundos e voltar sozinha.',
+          steps,
+          runId,
+          ok: true,
+          restarting: true,
+          skill: skill ? skill.id : null
+        };
       }
 
-      const result = await this.execute(tool.tool, tool.args);
-      let info = '';
-      try {
-        info = JSON.stringify(result).substring(0, 140);
-      } catch (_) {}
-      steps.push({ tool: tool.tool, ok: !!(result && result.ok), info });
+      msgs.push({ role: 'assistant', content: text && text.trim().toLowerCase().startsWith('{') ? text : JSON.stringify({ tool: tool.tool, args: tool.args }) });
+      msgs.push({ role: 'user', content: `RESULTADO da ferramenta "${tool.tool}":\n${serialized}` });
 
-      msgs.push({ role: 'assistant', content: text });
-      msgs.push({ role: 'user', content: `RESULTADO da ferramenta "${tool.tool}":\n${JSON.stringify(result)}` });
-      this.log(result && result.ok ? 'info' : 'error', `Agente: ${tool.tool} -> ${result && result.ok ? 'ok' : 'falha'} (${info})`);
+      const signature = JSON.stringify({ tool: tool.tool, args: tool.args });
+      const count = (repeated.get(signature) || 0) + 1;
+      repeated.set(signature, count);
+      if (count >= 3) {
+        msgs.push({ role: 'user', content: 'Voce repetiu a mesma acao sem progresso. Nao repita; escolha outra ferramenta segura ou explique o bloqueio.' });
+      }
+      if (count >= 5) {
+        return {
+          reply: 'Interrompi esta sequencia porque a mesma acao se repetiu varias vezes sem progresso. Nenhuma nova tentativa sera feita automaticamente; me diga como proceder.',
+          steps,
+          truncated: true,
+          runId,
+          repeatedTool: tool.tool,
+          skill: skill ? skill.id : null
+        };
+      }
     }
 
     return {
-      reply: 'Fiz várias ações em sequência e parei aqui para não entrar em um ciclo. Me diga o que fazer em seguida.',
-      steps
+      reply: 'Executei varias acoes e atingi o limite de passos desta tarefa para evitar um ciclo. Me diga o proximo passo se ainda faltar algo.',
+      steps,
+      runId,
+      truncated: true,
+      skill: skill ? skill.id : null
     };
   }
 }

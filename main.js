@@ -23,6 +23,10 @@ const { createAudioPreparer } = require('./src/core/audio/ffmpeg');
 const { createSttSystem } = require('./src/core/stt');
 const { resourcesSnapshot } = require('./src/core/resources');
 const { normalizeProvider, discoverProviderModels } = require('./src/core/providers');
+const { ZapLogStore } = require('./src/core/zap-log-store');
+const { readBackupHealthAsync } = require('./src/core/backup-health');
+const { diffZap, hashText } = require('./src/js/zap-log');
+const { redactText } = require('./src/js/agent-security');
 const { spawn } = require('child_process');
 
 // Superficie unica de comandos: o IPC do Setup e a API do backend chamam os
@@ -42,6 +46,55 @@ function hasCommand(channel) {
 }
 function listCommands() {
   return [...commandHandlers.keys()];
+}
+
+const secureMemoryStore = new Map();
+function secureStorePath() {
+  return path.join(app.getPath('userData'), 'secure-store.json');
+}
+function readSecureStore() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(secureStorePath(), 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (_) { return {}; }
+}
+function secureStoreGet(key) {
+  const name = String(key || '');
+  if (!/^(?:link\.api\.token:.+|linknozap_agent_chat_v1)$/.test(name)) return '';
+  const store = readSecureStore();
+  const encrypted = store[name] || secureMemoryStore.get(name) || '';
+  if (!encrypted) return '';
+  try {
+    if (!safeStorage.isEncryptionAvailable()) return secureMemoryStore.get(name) || '';
+    return safeStorage.decryptString(Buffer.from(String(encrypted), 'base64'));
+  } catch (_) { return ''; }
+}
+function secureStoreSet(key, value) {
+  const name = String(key || '');
+  if (!/^(?:link\.api\.token:.+|linknozap_agent_chat_v1)$/.test(name)) return false;
+  const text = String(value || '');
+  const store = readSecureStore();
+  if (!text) {
+    delete store[name];
+    secureMemoryStore.delete(name);
+  } else {
+    secureMemoryStore.set(name, text);
+    if (!safeStorage.isEncryptionAvailable()) return false;
+    store[name] = safeStorage.encryptString(text).toString('base64');
+  }
+  try {
+    const file = secureStorePath();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const temporary = `${file}.tmp`;
+    fs.writeFileSync(temporary, JSON.stringify(store), { mode: 0o600 });
+    fs.renameSync(temporary, file);
+    return !text || !!store[name];
+  } catch (_) { return false; }
+}
+function registerSecureStoreIpc() {
+  if (!ipcMain || typeof ipcMain.on !== 'function') return;
+  ipcMain.on('secure-store-get', (event, key) => { event.returnValue = secureStoreGet(key); });
+  ipcMain.on('secure-store-set', (event, key, value) => { event.returnValue = secureStoreSet(key, value); });
 }
 
 // Garante que binarios extras (ffmpeg, etc.) no mesmo diretorio do .exe sejam encontrados pelo PATH
@@ -436,6 +489,7 @@ function getLogRing() {
 const corePaths = createPaths({ getApp: () => app });
 const coreStore = createJsonStore({ paths: corePaths });
 const coreEvents = createEventBus();
+const zapLogStore = new ZapLogStore(getFilePath('zap-logs.jsonl'));
 
 function getDataDir() {
   return corePaths.getDataDir();
@@ -811,15 +865,27 @@ function memoryFileText(contactName, zapId, chatId, body) {
 // ------------------------------------------------------------
 // Logging -> renderer log modal
 // ------------------------------------------------------------
-function sendLog(zapId, type, msg) {
+function recordZapLog(input) {
+  try {
+    const event = zapLogStore.append(input);
+    if (!event) return null;
+    coreEvents.emit('zap-log', event);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('zap-log', event);
+    }
+    return event;
+  } catch (_) {
+    return null;
+  }
+}
+
+function sendLog(zapId, type, msg, details) {
+  const meta = details && typeof details === 'object' ? details : {};
   console.log(`[LOG][${type}] Zap ${zapId}: ${msg}`);
   if (type === 'error' && zapId != null) {
     zapErrors.set(String(zapId), Date.now());
   }
-  coreEvents.emit('log', { zapId, type, msg, ts: Date.now() });
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('whatsapp-log', { zapId, type, msg });
-  }
+  recordZapLog({ ...meta, zapId, type, msg, ts: Number(meta.ts) || Date.now() });
 }
 
 // ------------------------------------------------------------
@@ -1241,7 +1307,6 @@ async function sendErrorToWhatsApp(zapId, chatId, msg) {
   } catch (_) {}
   try {
     await whatsappManager.sendMessage(String(zapId), chatId, msg, { source: 'ai' });
-    sendLog(zapId, 'warning', 'Mensagem de erro enviada ao contato');
   } catch (e) {
     sendLog(zapId, 'error', `Não foi possível enviar mensagem de erro: ${e.message}`);
   }
@@ -2198,6 +2263,7 @@ if (!isPackaged) {
   } catch (_) {}
 }
 const ready = app.whenReady().then(() => {
+  registerSecureStoreIpc();
   if (!isPackaged) {
     app.setPath('userData', path.join(__dirname, 'data'));
   }
@@ -2278,6 +2344,10 @@ const ready = app.whenReady().then(() => {
   if (typeof whatsappManager.sendToRenderer === 'function') {
     const originalSend = whatsappManager.sendToRenderer.bind(whatsappManager);
     whatsappManager.sendToRenderer = (channel, data) => {
+      if (channel === 'whatsapp-log') {
+        recordZapLog(data);
+        return;
+      }
       try { coreEvents.emit(channel, data); } catch (_) {}
       return originalSend(channel, data);
     };
@@ -2300,6 +2370,81 @@ const ready = app.whenReady().then(() => {
       console.error('[MONITOR] Falha ao iniciar monitoramento:', e.message);
     }
   }
+  function getAgentServerLogs(limit = 200) {
+    loadTerminalFromDisk();
+    const max = Math.max(1, Math.min(2000, Number(limit) || 200));
+    return terminalLog.slice(-max);
+  }
+
+  function getAgentAudioHealth() {
+    try {
+      const system = getAudioSystem();
+      const stt = getSttSystem();
+      return {
+        ok: true,
+        audio: {
+          store: system.store.stats(),
+          scheduler: system.scheduler.stats(),
+          pipeline: system.pipeline.stats(),
+          inflight: system.inflight.size
+        },
+        transcription: stt ? stt.manager.stats() : null
+      };
+    } catch (error) {
+      return { ok: false, error: error.message || String(error) };
+    }
+  }
+
+  async function retryFailedAudio(limit = 20) {
+    const system = getAudioSystem();
+    const max = Math.max(1, Math.min(100, Number(limit) || 20));
+    const tasks = [...system.store.tasks.values()]
+      .filter(task => task.state === 'DEAD_LETTER' && ['download', 'transcribe'].includes(String(task.failureStage || '')))
+      .sort((a, b) => a.updatedAt - b.updatedAt)
+      .slice(0, max);
+    const retried = [];
+    const skipped = [...system.store.tasks.values()]
+      .filter(task => task.state === 'DEAD_LETTER' && !['download', 'transcribe'].includes(String(task.failureStage || '')))
+      .slice(0, max)
+      .map(task => ({ zapId: task.zapId, msgId: task.msgId, failureStage: task.failureStage || 'resposta', reason: 'etapa de IA/resposta nao e retomada para evitar duplicidade' }));
+    for (const task of tasks) {
+      const result = system.pipeline.retryDeadLetter(task.key);
+      if (result) retried.push({ zapId: task.zapId, msgId: task.msgId, state: result.state });
+    }
+    return { attempted: tasks.length, retried: retried.length, skipped: skipped.length, items: retried, skippedItems: skipped, remainingDeadLetters: system.store.stats().deadLetters };
+  }
+
+  function getAgentConfigHealth() {
+    const checks = [];
+    const run = (name, fn) => {
+      try {
+        fn();
+        checks.push({ name, ok: true });
+      } catch (error) {
+        checks.push({ name, ok: false, error: error.message || String(error) });
+      }
+    };
+    run('zaps.json', () => { if (isConfigUnsafe('zaps.json')) throw new Error('arquivo corrompido sem backup valido'); loadZapsData(); });
+    run('providers.json', () => loadProvidersData());
+    run('trainings.json', () => loadTrainingsData());
+    run('billing-ledger.json', () => getBillingStore().assertReadable());
+    const ok = checks.every(check => check.ok);
+    return { ok, checks, note: 'A verificacao nao altera nem exibe o conteudo dos arquivos.' };
+  }
+
+  function getAgentBackupHealth() {
+    return readBackupHealthAsync({
+      dir: process.env.BACKUP_DIR || path.resolve(corePaths.getDataDir(), '..', 'backups'),
+      passphrase: process.env.BACKUP_PASSPHRASE || '',
+      passphraseConfigured: !!process.env.BACKUP_PASSPHRASE
+    });
+  }
+
+  function emitAgentProgress(event) {
+    try { coreEvents.emit('agent-progress', event); } catch (_) {}
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('agent-progress', event);
+  }
+
   appAgent = new AppAgent({
     aiResponder,
     getProviders: loadProvidersData,
@@ -2308,19 +2453,35 @@ const ready = app.whenReady().then(() => {
     saveZaps: (zaps) => {
       const problem = validateZapsPayload(zaps);
       if (problem) throw new Error(`lista de zaps invalida: ${problem}`);
-      saveJsonAtomic(getFilePath('zaps.json'), preserveBillingPlans(zaps));
+      const before = loadZapsData();
+      const safe = preserveBillingPlans(zaps);
+      saveJsonAtomic(getFilePath('zaps.json'), safe);
+      auditZapConfigChanges(before, safe, 'agente');
       if (serverSync) serverSync.scheduleSync();
     },
     loadTrainings: loadTrainingsData,
     saveTrainings: (data) => {
       if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('trainings invalido');
+      const before = loadTrainingsData();
       saveJsonAtomic(getFilePath('trainings.json'), data);
+      auditTrainingChanges(before, data, 'agente');
       if (serverSync) serverSync.scheduleSync();
     },
     getConversationStore: () => conversationStore || initConversationStore(),
     whatsapp: whatsappManager,
     restartServer: () => restartVps(),
+    restartBackendService: () => restartBackendService(),
+    restartTranscriptionService: () => restartTranscriptionService(),
+    getResources: () => resourcesSnapshot(),
     getServerOverview: () => getServerOverview(),
+    getServerLogs: getAgentServerLogs,
+    getZapLogs: (zapId, limit) => zapLogStore.list(zapId, limit),
+    getAudioHealth: getAgentAudioHealth,
+    retryFailedAudio,
+    getConfigHealth: getAgentConfigHealth,
+    getBackupHealth: getAgentBackupHealth,
+    getBillingLedger: () => getBillingStore().snapshot(),
+    emitProgress: emitAgentProgress,
     runServerCommand: async (text) => {
       const before = terminalLog.length;
       try {
@@ -2427,6 +2588,7 @@ async function gracefulShutdown() {
   isAppQuitting = true;
   try {
     if (conversationStore) conversationStore.flush();
+    zapLogStore.flush();
     if (whatsappManager) await whatsappManager.disconnectAll();
     persistBotStatus();
     console.log('[SHUTDOWN] desligamento gracioso concluído');
@@ -2652,9 +2814,10 @@ handle('agent-chat', async (e, payload) => {
   try {
     return await appAgent.run(payload || {});
   } catch (err) {
-    console.error('[AGENTE] erro:', err && err.stack ? err.stack : err);
+    const message = redactText(err && err.message ? err.message : String(err));
+    console.error('[AGENTE] erro:', redactText(err && err.stack ? err.stack : message));
     return {
-      reply: 'Tive um problema para processar: ' + (err && err.message ? err.message : String(err)),
+      reply: 'Tive um problema para processar: ' + message,
       steps: [],
       error: true
     };
@@ -2725,6 +2888,9 @@ handle('billing-pay', (e, zapId, period, signature) => {
       signature
     });
     invalidateBillingAccess(id);
+    if (!result.duplicate) {
+      recordConfigChange(id, `Pagamento de ${invoice.period} confirmado com assinatura — ${invoice.amount} ${invoice.currency}.`, [{ field: 'payment', label: 'Pagamento', period: invoice.period }], 'painel', 'billing.changed');
+    }
     return { ok: true, payment: result.payment, duplicate: result.duplicate, billing: describeBillingForZap(id) };
   } catch (err) {
     return { ok: false, error: err.message || String(err) };
@@ -2754,6 +2920,9 @@ handle('billing-extend', (e, zapId, period, days, reason, requestId) => {
       requestId: String(requestId || '').trim()
     });
     invalidateBillingAccess(id);
+    if (!(extension && extension.duplicate)) {
+      recordConfigChange(id, `Pagamento de ${invoice.period} prorrogado por ${amount} dia(s).`, [{ field: 'extension', label: 'Prorrogação', period: invoice.period, days: amount }], 'painel', 'billing.changed');
+    }
     return { ok: true, extension, billing: describeBillingForZap(id) };
   } catch (err) {
     return { ok: false, error: err.message || String(err) };
@@ -2779,6 +2948,9 @@ handle('billing-cancel', (e, zapId, period, reason) => {
       reason: String(reason || '').trim()
     });
     invalidateBillingAccess(id);
+    if (!result.duplicate) {
+      recordConfigChange(id, `Pagamento de ${invoice.period} cancelado — mês isento.`, [{ field: 'cancellation', label: 'Cancelamento', period: invoice.period }], 'painel', 'billing.changed');
+    }
     return { ok: true, cancellation: result.cancellation, duplicate: result.duplicate, billing: describeBillingForZap(id) };
   } catch (err) {
     return { ok: false, error: err.message || String(err) };
@@ -2798,6 +2970,15 @@ handle('billing-save', (e, zapId, data) => {
     ensureDataDir();
     saveJsonAtomic(getFilePath('zaps.json'), zaps);
     invalidateBillingAccess(id);
+    const plan = zap.billingPlan || {};
+    recordConfigChange(id, `Assinatura ${plan.enabled ? 'ativada' : 'desativada'} — vencimento dia ${plan.dueDay}, carência ${plan.graceDays} dia(s), valor R$ ${Number(plan.monthlyAmount || 0).toFixed(2)}.`, [{
+      field: 'billingPlan',
+      label: 'Assinatura',
+      enabled: !!plan.enabled,
+      dueDay: plan.dueDay,
+      graceDays: plan.graceDays,
+      monthlyAmount: plan.monthlyAmount
+    }], 'painel', 'billing.changed');
     return { ok: true, billingPlan: zap.billingPlan, billing };
   } catch (err) {
     return { ok: false, error: err.message || String(err) };
@@ -2813,6 +2994,130 @@ handle('load-zaps', () => {
   }
   return data;
 });
+handle('load-zap-logs', (e, zapId, limit) => {
+  zapLogStore.flush();
+  return { ok: true, events: zapLogStore.list(String(zapId || ''), limit) };
+});
+function recordConfigChange(zapId, msg, changes, source, category) {
+  const at = Date.now();
+  return recordZapLog({
+    id: `config:${zapId}:${hashText(JSON.stringify(changes || []))}:${at}`,
+    zapId,
+    type: category === 'billing.changed' ? 'info' : 'success',
+    category: category || 'config.changed',
+    actor: source || 'painel',
+    msg,
+    content: msg,
+    ts: at,
+    metadata: { source: source || 'painel', changes: changes || [] }
+  });
+}
+
+function auditZapConfigChanges(beforeList, afterList, source) {
+  const before = new Map((Array.isArray(beforeList) ? beforeList : []).map(zap => [String(zap.id), zap]));
+  const after = new Map((Array.isArray(afterList) ? afterList : []).map(zap => [String(zap.id), zap]));
+  for (const [id, zap] of after) {
+    const previous = before.get(id);
+    if (!previous) {
+      recordConfigChange(id, `Zap criado: ${zap.name || id}`, [{ field: 'create', label: 'Criação' }], source);
+      continue;
+    }
+    const changes = diffZap(previous, zap);
+    if (!changes.length) continue;
+    const summary = changes.map(change => `${change.label}: ${change.beforeText} → ${change.afterText}`).join('; ');
+    recordConfigChange(id, `Configuração alterada — ${summary}`, changes, source);
+  }
+  for (const [id, zap] of before) {
+    if (!after.has(id)) {
+      recordZapLog({
+        zapId: id,
+        type: 'warning',
+        category: 'config.changed',
+        actor: source || 'painel',
+        msg: `Zap removido: ${zap.name || id}`,
+        content: `Zap removido: ${zap.name || id}`
+      });
+    }
+  }
+}
+
+function stableAuditJson(value) {
+  if (Array.isArray(value)) return `[${value.map(stableAuditJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableAuditJson(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value == null ? null : value);
+}
+
+function trainingAuditSnapshot(item) {
+  return JSON.stringify({
+    title: item && item.title,
+    enabled: item && item.enabled !== false,
+    contentHash: hashText(item && item.content),
+    imagesHash: hashText(stableAuditJson((item && item.images) || [])),
+    linksHash: hashText(stableAuditJson((item && item.links) || []))
+  });
+}
+
+function auditTrainingChanges(beforeData, afterData, source) {
+  const before = beforeData && typeof beforeData === 'object' ? beforeData : {};
+  const after = afterData && typeof afterData === 'object' ? afterData : {};
+  const ids = new Set([...Object.keys(before), ...Object.keys(after)]);
+  for (const zapId of ids) {
+    const oldList = Array.isArray(before[zapId]) ? before[zapId] : [];
+    const newList = Array.isArray(after[zapId]) ? after[zapId] : [];
+    const oldById = new Map(oldList.map(item => [String(item.id), item]));
+    const newById = new Map(newList.map(item => [String(item.id), item]));
+    const created = newList.filter(item => !oldById.has(String(item.id))).length;
+    const removed = oldList.filter(item => !newById.has(String(item.id))).length;
+    let updated = 0;
+    for (const item of newList) {
+      const previous = oldById.get(String(item.id));
+      if (!previous) continue;
+      const oldSummary = trainingAuditSnapshot(previous);
+      const newSummary = trainingAuditSnapshot(item);
+      if (oldSummary !== newSummary) updated++;
+    }
+    if (!created && !removed && !updated) continue;
+    const parts = [];
+    if (created) parts.push(`${created} criado(s)`);
+    if (updated) parts.push(`${updated} editado(s)`);
+    if (removed) parts.push(`${removed} excluído(s)`);
+    recordConfigChange(zapId, `Treinamentos alterados — ${parts.join(', ')}.`, [{ field: 'trainings', label: 'Treinamentos', created, updated, removed }], source);
+  }
+}
+
+function providerAuditSnapshot(provider) {
+  if (!provider || typeof provider !== 'object') return null;
+  const snapshot = JSON.parse(JSON.stringify(provider));
+  decryptAllProvidersKeys([snapshot]);
+  const keysHash = hashText(stableAuditJson([snapshot.apiKey || '', snapshot.apiKeys || []]));
+  delete snapshot.apiKey;
+  delete snapshot.apiKeys;
+  return { ...snapshot, keysHash };
+}
+
+function auditProviderChange(providerId, previous, next, action, source) {
+  const id = String(providerId || '');
+  if (!id) return;
+  const provider = next || previous || {};
+  let zaps = [];
+  try { zaps = loadZapsData(); } catch (_) { return; }
+  for (const zap of zaps) {
+    const usesProvider = Array.isArray(zap.providers) && zap.providers.includes(id)
+      || Array.isArray(zap.selectedModels) && zap.selectedModels.some(key => String(key).startsWith(`${id}|`));
+    if (!usesProvider) continue;
+    const details = {
+      providerId: id,
+      providerName: provider.name || id,
+      action,
+      models: Array.isArray(provider.models) ? provider.models.length : 0,
+      keys: Array.isArray(provider.apiKeys) ? provider.apiKeys.length : (provider.apiKey ? 1 : 0)
+    };
+    recordConfigChange(zap.id, `Provedor ${details.providerName} ${action} — ${details.models} modelo(s), ${details.keys} chave(s).`, [details], source);
+  }
+}
+
 handle('save-zaps', (e, data, opts) => {
   const problem = validateZapsPayload(data);
   if (problem) {
@@ -2857,6 +3162,7 @@ handle('save-zaps', (e, data, opts) => {
           appendServerTerminalEntry({ level: 'warn', source: 'PAINEL', msg: `Zap removido: ${z.name || id}` });
         }
       }
+      auditZapConfigChanges(before, safeData, 'painel');
     }
   } catch (err) {
     console.error('save-zaps falhou:', err.message, err.code);
@@ -2884,6 +3190,19 @@ handle('save-providers', (e, data) => {
     const safe = JSON.parse(JSON.stringify(data));
     encryptAllProvidersKeys(safe);
     saveJsonAtomic(p, safe);
+    const beforeById = new Map((Array.isArray(before) ? before : []).map(provider => [String(provider.id), provider]));
+    const afterById = new Map(safe.map(provider => [String(provider.id), provider]));
+    for (const provider of safe) {
+      const previous = beforeById.get(String(provider.id));
+      if (!previous || stableAuditJson(providerAuditSnapshot(previous)) !== stableAuditJson(providerAuditSnapshot(provider))) {
+        auditProviderChange(provider.id, previous, provider, previous ? 'atualizado' : 'adicionado', 'painel');
+      }
+    }
+    for (const provider of before) {
+      if (!afterById.has(String(provider.id))) {
+        auditProviderChange(provider.id, provider, null, 'removido', 'painel');
+      }
+    }
   } catch (err) {
     console.error('save-providers falhou:', err.message);
     try { if (fs.existsSync(p + '.tmp')) fs.unlinkSync(p + '.tmp'); } catch (_) {}
@@ -2917,6 +3236,9 @@ handle('save-provider', (e, providerId, data) => {
     console.error('[CONFIG] save-provider falhou:', error.message);
     throw new Error('nao foi possivel gravar providers.json; o arquivo anterior foi preservado');
   }
+  if (!existing || stableAuditJson(providerAuditSnapshot(existing)) !== stableAuditJson(providerAuditSnapshot(provider))) {
+    auditProviderChange(id, existing, provider, existing ? 'atualizado' : 'adicionado', 'painel');
+  }
   if (serverSync) serverSync.scheduleSync();
   return loadProvidersData().find((item) => String(item.id) === id) || null;
 });
@@ -2925,6 +3247,7 @@ handle('delete-provider', (e, providerId) => {
   const id = String(providerId || '').trim();
   if (!id) return false;
   const list = loadProvidersData();
+  const removed = list.find((provider) => String(provider.id) === id);
   const next = list.filter((provider) => String(provider.id) !== id);
   if (next.length === list.length) return false;
   try {
@@ -2933,6 +3256,7 @@ handle('delete-provider', (e, providerId) => {
     console.error('[CONFIG] delete-provider falhou:', error.message);
     return false;
   }
+  auditProviderChange(id, removed, null, 'removido', 'painel');
   if (serverSync) serverSync.scheduleSync();
   return true;
 });
@@ -2982,6 +3306,7 @@ handle('test-provider-model', async (e, data) => {
 handle('load-trainings', () => loadTrainingsData());
 handle('save-trainings', (e, data, deletedFiles) => {
   ensureDataDir();
+  const beforeTrainings = loadTrainingsData();
   // Handle image files: data contains trainings with images that have `data` (base64) for new images
   // Write files to disk and replace `data` with `file` relative path
   try {
@@ -3032,6 +3357,7 @@ handle('save-trainings', (e, data, deletedFiles) => {
     console.error('save-trainings erro:', err);
     throw err;
   }
+  try { auditTrainingChanges(beforeTrainings, data, 'painel'); } catch (_) {}
   if (serverSync) serverSync.scheduleSync();
   return true;
 });
@@ -3053,6 +3379,7 @@ handle('delete-trainings-for-zap', (e, zapId) => {
   try { fs.rmSync(zapDir, { recursive: true, force: true }); } catch (_) {}
   delete all[zid];
   fs.writeFileSync(getFilePath('trainings.json'), JSON.stringify(all, null, 2));
+  recordConfigChange(zid, `Treinamentos excluídos — ${list.length} item(ns).`, [{ field: 'trainings', label: 'Treinamentos', removed: list.length }], 'painel');
   if (serverSync) serverSync.scheduleSync();
   return true;
 });
@@ -4256,18 +4583,49 @@ async function restartVps() {
   return { ok: true, restarting: true };
 }
 
+async function restartFixedService(helper, label) {
+  if (!isHeadless() && !isServerRole()) {
+    return { ok: false, error: `${label} so funciona no servidor 24h.` };
+  }
+  if (process.platform === 'win32') {
+    return { ok: false, error: `${label} so funciona no servidor Linux.` };
+  }
+  const allowed = await runQuiet('sudo', ['-n', '-l', helper], 6000);
+  if (allowed !== 0) {
+    appendServerTerminalEntry({
+      level: 'error',
+      source: 'AGENTE',
+      msg: `${label} bloqueado: falta a regra de sudo para ${helper}. Rode scripts/install.sh na VPS.`
+    });
+    return { ok: false, error: `Sem permissao para ${label.toLowerCase()}. Execute scripts/install.sh na VPS.` };
+  }
+  appendServerTerminalEntry({ level: 'warn', source: 'AGENTE', msg: `${label} solicitado pelo agente.` });
+  setTimeout(() => {
+    try {
+      const child = spawn('sudo', ['-n', helper], { stdio: 'ignore', detached: true });
+      child.on('error', (error) => appendServerTerminalEntry({ level: 'error', source: 'AGENTE', msg: `Falha em ${label}: ${error.message}` }));
+      if (typeof child.unref === 'function') child.unref();
+    } catch (error) {
+      appendServerTerminalEntry({ level: 'error', source: 'AGENTE', msg: `Falha em ${label}: ${error.message}` });
+    }
+  }, 600);
+  return { ok: true, restarting: true, message: `${label} iniciado. A conexao pode cair por alguns segundos.` };
+}
+
+async function restartBackendService() {
+  return restartFixedService('/usr/local/sbin/link-restart-service', 'Reinicio do backend');
+}
+
+async function restartTranscriptionService() {
+  return restartFixedService('/usr/local/sbin/link-restart-stt', 'Reinicio da transcricao');
+}
+
 handle('server-restart', () => restartVps());
 
 handle('zap-block-all-existing', (e, zapRef) => {
   try {
-    const AppAgent = require('./src/js/app-agent');
-    const agent = new AppAgent({
-      aiResponder: new (require('./src/js/ai-responder'))(),
-      getProviders: () => { try { return JSON.parse(fs.readFileSync('providers.json', 'utf8')) || []; } catch(_) { return []; } },
-      loadZaps: () => { try { return JSON.parse(fs.readFileSync('zaps.json', 'utf8')) || []; } catch(_) { return []; } },
-      saveZaps: (data) => { try { fs.writeFileSync('zaps.json', JSON.stringify(data, null, 2)); } catch(_) {} }
-    });
-    return agent.agentAction({ action: 'block_all_existing', zap: zapRef });
+    if (!appAgent) return { ok: false, error: 'Agente ainda nao inicializado.' };
+    return appAgent.agentAction({ action: 'block_all_existing', zap: zapRef, userConfirmed: true });
   } catch (err) {
     return { ok: false, error: err.message };
   }

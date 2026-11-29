@@ -2,10 +2,76 @@
 // Link no WhatsApp - App Logic
 // ============================================
 
-// Defensive patch for native dialog focus bug
-if (window.electronAPI && window.electronAPI.nativeAlert) {
-  window.alert = (m) => window.electronAPI.nativeAlert(String(m));
-  window.confirm = (m) => window.electronAPI.nativeConfirm(String(m));
+let appDialogQueue = Promise.resolve();
+
+function showAppDialog(value, options = {}) {
+  const message = String(value == null ? '' : value);
+  const config = {
+    title: 'Confirmação',
+    confirmText: 'Confirmar',
+    showCancel: true,
+    danger: false,
+    ...options
+  };
+  const run = appDialogQueue.then(() => new Promise((resolve) => {
+    const overlay = document.getElementById('appDialogModal');
+    if (!overlay) {
+      resolve(!config.showCancel);
+      return;
+    }
+    const title = document.getElementById('appDialogTitle');
+    const messageEl = document.getElementById('appDialogMessage');
+    const closeBtn = document.getElementById('appDialogClose');
+    const cancelBtn = document.getElementById('appDialogCancel');
+    const confirmBtn = document.getElementById('appDialogConfirm');
+    const previousFocus = document.activeElement;
+    let finished = false;
+
+    const finish = (result) => {
+      if (finished) return;
+      finished = true;
+      overlay.classList.remove('active');
+      overlay.setAttribute('aria-hidden', 'true');
+      overlay.onclick = null;
+      closeBtn.onclick = null;
+      cancelBtn.onclick = null;
+      confirmBtn.onclick = null;
+      document.removeEventListener('keydown', onKey, true);
+      if (previousFocus && typeof previousFocus.focus === 'function') previousFocus.focus();
+      resolve(result);
+    };
+    const onKey = (event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      finish(!config.showCancel);
+    };
+
+    title.textContent = config.title;
+    messageEl.textContent = message;
+    cancelBtn.style.display = config.showCancel ? '' : 'none';
+    confirmBtn.textContent = config.confirmText;
+    confirmBtn.className = `btn ${config.danger ? 'btn-danger' : 'btn-primary'}`;
+    closeBtn.onclick = () => finish(!config.showCancel);
+    cancelBtn.onclick = () => finish(false);
+    confirmBtn.onclick = () => finish(true);
+    overlay.onclick = (event) => {
+      if (event.target === overlay) finish(!config.showCancel);
+    };
+    document.addEventListener('keydown', onKey, true);
+    overlay.classList.add('active');
+    overlay.setAttribute('aria-hidden', 'false');
+    setTimeout(() => (config.showCancel ? cancelBtn : confirmBtn).focus(), 0);
+  }));
+  appDialogQueue = run.catch(() => {});
+  return run;
+}
+
+function showAppAlert(message) {
+  return showAppDialog(message, { title: 'Aviso', confirmText: 'OK', showCancel: false });
+}
+
+function confirmAppAction(message, options = {}) {
+  return showAppDialog(message, options);
 }
 
 function safeParseLS(key, fallback) {
@@ -83,38 +149,151 @@ function estimateTokens(text) {
 }
 
 // ============================================
-// Log system - stores logs per zap
+// Log system - eventos persistentes e agrupados por Zap
 // ============================================
-const zapLogs = {};
+let zapLogBuffer = ZapLog.createLogBuffer(5000);
+let zapLogBufferZapId = null;
+let openLogZapId = null;
+let zapLogLoadVersion = 0;
 
-function addLog(zapId, type, msg) {
-  if (!zapLogs[zapId]) zapLogs[zapId] = [];
-  const time = new Date().toLocaleTimeString('pt-BR');
-  zapLogs[zapId].push({ time, type, msg });
+const ZAP_LOG_TAGS = {
+  'message.incoming': 'RECEBEU',
+  'message.outgoing.ai': 'IA RESPONDEU',
+  'message.outgoing.owner': 'VOCÊ ENVIOU',
+  'message.outgoing.campaign': 'CAMPANHA',
+  'message.outgoing': 'ENVIOU',
+  'message.send_attempt': 'TENTATIVA',
+  'ai.response': 'RESPOSTA IA',
+  'config.changed': 'CONFIGURAÇÃO',
+  'billing.changed': 'ASSINATURA',
+  status: 'STATUS',
+  warning: 'AVISO',
+  error: 'ERRO',
+  success: 'OK',
+  event: 'EVENTO'
+};
 
-  // Keep only last 200 entries
-  if (zapLogs[zapId].length > 200) {
-    zapLogs[zapId] = zapLogs[zapId].slice(-200);
-  }
-
-  // Update modal if open
-  const logContainer = document.getElementById('logContainer');
-  const logModal = document.getElementById('logModal');
-  if (logContainer && logModal && logModal.classList.contains('active') && logContainer.dataset.zapId === String(zapId)) {
-    appendLogEntry(logContainer, { time, type, msg });
-    logContainer.scrollTop = logContainer.scrollHeight;
-  }
+function zapLogTag(category) {
+  return ZAP_LOG_TAGS[category] || (category === 'ai.event' ? 'IA' : 'EVENTO');
 }
 
-function appendLogEntry(container, entry) {
-  const div = document.createElement('div');
-  div.className = 'log-entry';
-  const tagLabels = {
-    info: 'INFO', success: 'OK', error: 'ERRO', warning: 'AVISO',
-    incoming: 'CHEGOU', outgoing: 'ENVIOU', ai: 'IA', debug: 'DEBUG'
-  };
-  div.innerHTML = `<span class="log-time">${entry.time}</span><span class="log-tag ${entry.type}">[${tagLabels[entry.type] || entry.type}]</span><span class="log-msg">${entry.msg}</span>`;
-  container.appendChild(div);
+function zapLogCategoryClass(category) {
+  return `log-cat-${String(category || 'event').replace(/[^a-z0-9]+/gi, '-').toLowerCase()}`;
+}
+
+function zapLogContact(event) {
+  const name = String(event.contactName || '').trim();
+  const number = String(event.contactNumber || '').trim();
+  if (name && number && name !== number) return `${name} · ${number}`;
+  return name || number;
+}
+
+function zapLogText(group) {
+  const contact = zapLogContact(group.event);
+  const count = group.count > 1 ? ` ×${group.count}` : '';
+  return `${zapLogTag(group.event.category)}${contact ? ` · ${contact}` : ''}: ${group.event.content || group.event.msg}${count}`;
+}
+
+function createLogEntry(group) {
+  const event = group.event;
+  const entry = document.createElement('div');
+  entry.className = `log-entry ${zapLogCategoryClass(event.category)}`;
+  entry.dataset.groupKey = group.key;
+
+  const time = document.createElement('time');
+  time.className = 'log-time';
+  time.dateTime = new Date(group.firstTs).toISOString();
+  time.textContent = ZapLog.formatGroupTime(group);
+  time.title = new Date(group.firstTs).toLocaleString('pt-BR');
+
+  const tag = document.createElement('span');
+  tag.className = 'log-tag';
+  tag.textContent = zapLogTag(event.category);
+
+  const body = document.createElement('div');
+  body.className = 'log-entry-body';
+  const heading = document.createElement('div');
+  heading.className = 'log-entry-heading';
+  const contact = document.createElement('span');
+  contact.className = 'log-contact';
+  contact.textContent = zapLogContact(event);
+  if (contact.textContent) heading.appendChild(contact);
+  if (group.count > 1) {
+    const count = document.createElement('span');
+    count.className = 'log-count';
+    count.textContent = `×${group.count}`;
+    count.title = `${group.count} eventos idênticos consecutivos`;
+    heading.appendChild(count);
+  }
+  if (heading.childNodes.length) body.appendChild(heading);
+
+  const message = document.createElement('div');
+  message.className = 'log-msg';
+  message.textContent = event.content || event.msg;
+  body.appendChild(message);
+  entry.append(time, tag, body);
+  return entry;
+}
+
+function appendLogEntry(container, group) {
+  const entry = createLogEntry(group);
+  container.appendChild(entry);
+  return entry;
+}
+
+function isLogAtBottom(container) {
+  return container.scrollHeight - container.scrollTop - container.clientHeight < 80;
+}
+
+function scrollLogToBottom(container) {
+  container.scrollTop = container.scrollHeight;
+}
+
+function renderZapLog(zapId, options = {}) {
+  const container = document.getElementById('logContainer');
+  if (!container || container.dataset.zapId !== String(zapId)) return;
+  const previousScroll = options.preserveScroll ? container.scrollTop : 0;
+  const groups = zapLogBuffer.groups(zapId);
+  const fragment = document.createDocumentFragment();
+  container.replaceChildren();
+  if (!groups.length) {
+    const empty = document.createElement('p');
+    empty.className = 'log-empty';
+    empty.textContent = 'Nenhuma atividade ainda. Envie uma mensagem para o número do Zap e veja o log aqui.';
+    fragment.appendChild(empty);
+  } else {
+    for (const group of groups) fragment.appendChild(createLogEntry(group));
+  }
+  container.appendChild(fragment);
+  if (options.scrollBottom || !options.preserveScroll) scrollLogToBottom(container);
+  else container.scrollTop = previousScroll;
+}
+
+function addLog(zapId, type, msg, details) {
+  if (!zapId || openLogZapId !== String(zapId)) return;
+  const event = ZapLog.normalizeEvent({ ...(details || {}), zapId, type, msg });
+  if (!event.zapId) return;
+  const previousGroups = zapLogBuffer.groups(event.zapId);
+  const previousLast = previousGroups[previousGroups.length - 1];
+  if (!zapLogBuffer.merge([event])) return;
+
+  const container = document.getElementById('logContainer');
+  const modal = document.getElementById('logModal');
+  if (!container || !modal || !modal.classList.contains('active') || openLogZapId !== event.zapId) return;
+  const stickToBottom = isLogAtBottom(container);
+  const groups = zapLogBuffer.groups(event.zapId);
+  const last = groups[groups.length - 1];
+  const arrivesAfterLast = !previousLast || event.ts > previousLast.lastTs
+    || (event.ts === previousLast.lastTs && event.seq > (previousLast.event.seq || 0));
+  const lastEntry = container.querySelector('.log-entry:last-child');
+  if (!arrivesAfterLast || !lastEntry) {
+    renderZapLog(event.zapId, { preserveScroll: !stickToBottom, scrollBottom: stickToBottom });
+    return;
+  }
+  container.querySelector('.log-empty, .log-loading, .log-load-error')?.remove();
+  if (lastEntry.dataset.groupKey === last.key) lastEntry.replaceWith(createLogEntry(last));
+  else container.appendChild(createLogEntry(last));
+  if (stickToBottom) scrollLogToBottom(container);
 }
 
 // Chaves de IA removidas do renderer. Toda chamada de IA passa pelo processo
@@ -157,7 +336,7 @@ const OPENROUTER_PRECONFIGURED = {
 // Add pre-configured provider if not exists
 if (!providersData.find(p => p.id === 'openrouter-preconfig')) {
   providersData.unshift(OPENROUTER_PRECONFIGURED);
-  localStorage.setItem('linknozap_providers', JSON.stringify(providersData));
+  cacheProvidersLocal();
 }
 
 // Pre-configured Google AI Studio provider
@@ -178,7 +357,7 @@ const GOOGLEAI_PRECONFIGURED = {
 const existingGoogle = providersData.find(p => p.id === 'googleai-preconfig');
 if (!existingGoogle) {
   providersData.unshift(GOOGLEAI_PRECONFIGURED);
-  localStorage.setItem('linknozap_providers', JSON.stringify(providersData));
+  cacheProvidersLocal();
 } else {
   // Remove modelos que contas novas do AI Studio nao aceitam mais (2.5/2.0/1.5
   // retornam 404 "no longer available to new users") antes de garantir os
@@ -191,7 +370,7 @@ if (!existingGoogle) {
       existingGoogle.models.push(m);
     }
   });
-  localStorage.setItem('linknozap_providers', JSON.stringify(providersData));
+  cacheProvidersLocal();
 }
 
 // Se o preconfig existe mas sem chave, preenche a partir do ambiente
@@ -200,11 +379,12 @@ function fillEmptyBootstrapKey(providerId, envKey) {
   const p = providersData.find(pp => pp.id === providerId);
   if (p && !p.apiKey) {
     p.apiKey = envKey;
-    localStorage.setItem('linknozap_providers', JSON.stringify(providersData));
+    cacheProvidersLocal();
   }
 }
 fillEmptyBootstrapKey('openrouter-preconfig', BOOTSTRAP_KEYS.openrouter);
 fillEmptyBootstrapKey('googleai-preconfig', BOOTSTRAP_KEYS.googleai);
+cacheProvidersLocal();
 
 // DOM Elements
 const menuItems = document.querySelectorAll('.menu-item');
@@ -476,7 +656,7 @@ async function saveZaps(opts) {
 }
 
 async function saveProviders() {
-  try { localStorage.setItem('linknozap_providers', JSON.stringify(providersData)); } catch (_) {}
+  cacheProvidersLocal();
   if (!window.electronAPI || !window.electronAPI.saveProviders) return true;
   try {
     const res = await window.electronAPI.saveProviders(providersData);
@@ -562,8 +742,10 @@ function init() {
         for (const p of [OPENROUTER_PRECONFIGURED, GOOGLEAI_PRECONFIGURED]) {
           if (!providersData.some(x => x && x.id === p.id)) providersData.unshift(p);
         }
-        try { localStorage.setItem('linknozap_providers', JSON.stringify(providersData)); } catch (_) {}
+        cacheProvidersLocal();
         try { renderProvidersList(); } catch (_) {}
+        normalizeAgentProviderSelection();
+        renderAgentProviderOptions();
       }
     }).catch(() => {});
 
@@ -628,19 +810,26 @@ function createZapCard(zap) {
     </div>
     <div class="zap-card-info">
       <div class="zap-card-name-row">
-        <span class="zap-card-name">${zap.name}</span>
+        <span class="zap-card-name">${escapeHtml(zap.name)}</span>
       </div>
-      <div class="zap-card-phone">${zap.phone}</div>
+      <div class="zap-card-phone">${escapeHtml(zap.phone)}</div>
     </div>
-    <button class="zap-card-arrow open-panel" data-id="${zap.id}" title="Abrir painel">
+    <button class="zap-card-arrow open-panel" data-id="${escapeHtml(zap.id)}" title="Abrir painel">
       &rsaquo;
     </button>
   `;
 
-  if (zap.icon) {
+  if (zap.icon && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(String(zap.icon))) {
     const iconEl = card.querySelector('.zap-card-icon');
     if (iconEl) {
-      iconEl.innerHTML = `<img src="${zap.icon}" alt="" style="width:36px;height:36px;object-fit:cover;border-radius:50%">`;
+      const image = document.createElement('img');
+      image.src = String(zap.icon);
+      image.alt = '';
+      image.style.width = '36px';
+      image.style.height = '36px';
+      image.style.objectFit = 'cover';
+      image.style.borderRadius = '50%';
+      iconEl.replaceChildren(image);
     }
   }
 
@@ -668,7 +857,7 @@ function deleteZap(id) {
 // Disconnect Zap
 // ============================================
 async function disconnectZap(id) {
-  if (!confirm('Tem certeza de que deseja desconectar este Zap?')) return;
+  if (!(await confirmAppAction('Tem certeza de que deseja desconectar este Zap?', { danger: true }))) return;
   
   if (window.electronAPI) {
     try {
@@ -832,13 +1021,9 @@ function setupEventListeners() {
   });
 
   // Log modal
-  document.getElementById('closeLogModal').addEventListener('click', () => {
-    document.getElementById('logModal').classList.remove('active');
-  });
+  document.getElementById('closeLogModal').addEventListener('click', closeLogModal);
   document.getElementById('logModal').addEventListener('click', (e) => {
-    if (e.target.id === 'logModal') {
-      document.getElementById('logModal').classList.remove('active');
-    }
+    if (e.target.id === 'logModal') closeLogModal();
   });
 
   // Zap Panel - back button
@@ -861,29 +1046,19 @@ function setupEventListeners() {
   }
 
   document.getElementById('copyLogBtn').addEventListener('click', () => {
-    const logContainer = document.getElementById('logContainer');
-    const entries = logContainer.querySelectorAll('.log-entry');
-    if (entries.length === 0) {
-      alert('Nenhum log para copiar.');
+    const zapId = openLogZapId || document.getElementById('logContainer').dataset.zapId;
+    const groups = zapId ? zapLogBuffer.groups(zapId) : [];
+    if (groups.length === 0) {
+      showAppAlert('Nenhum log para copiar.');
       return;
     }
-    const tagLabels = {
-      info: 'INFO', success: 'OK', error: 'ERRO', warning: 'AVISO',
-      incoming: 'CHEGOU', outgoing: 'ENVIOU', ai: 'IA'
-    };
-    let text = '';
-    entries.forEach(entry => {
-      const time = entry.querySelector('.log-time')?.textContent || '';
-      const tag = entry.querySelector('.log-tag')?.textContent?.replace(/[\[\]]/g, '') || '';
-      const msg = entry.querySelector('.log-msg')?.textContent || '';
-      text += `[${time}] ${tag} ${msg}\n`;
-    });
+    const text = groups.map(group => `[${ZapLog.formatGroupTime(group)}] ${zapLogText(group)}`).join('\n');
     navigator.clipboard.writeText(text).then(() => {
       const btn = document.getElementById('copyLogBtn');
       const original = btn.textContent;
       btn.textContent = 'Copiado!';
       setTimeout(() => { btn.textContent = original; }, 2000);
-    });
+    }).catch(() => showAppAlert('Não foi possível copiar o log.'));
   });
 
   if (window.electronAPI) {
@@ -1472,7 +1647,7 @@ function openModal() {
     el.readOnly = false;
   });
 
-  // Restore OS window focus (native confirm() after delete can drop it in Electron)
+  // Restaura o foco da janela depois de fechar o modal de exclusão.
   if (window.electronAPI && window.electronAPI.focusWindow) {
     window.electronAPI.focusWindow();
   }
@@ -1493,23 +1668,50 @@ function closeModalHandler() {
   }
 }
 
-function openLogModal(zapId, zapName) {
+function closeLogModal() {
+  zapLogLoadVersion++;
+  openLogZapId = null;
+  document.getElementById('logModal').classList.remove('active');
+}
+
+async function openLogModal(zapId, zapName) {
   const logModal = document.getElementById('logModal');
   const logContainer = document.getElementById('logContainer');
-  document.getElementById('logModalTitle').textContent = `Log — ${zapName}`;
-
-  logContainer.innerHTML = '';
-  logContainer.dataset.zapId = zapId;
-
-  const logs = zapLogs[zapId] || [];
-  if (logs.length === 0) {
-    logContainer.innerHTML = '<p class="log-empty">Nenhuma atividade ainda. Envie uma mensagem para o número do Zap e veja o log aqui.</p>';
-  } else {
-    logs.forEach(entry => appendLogEntry(logContainer, entry));
-    logContainer.scrollTop = logContainer.scrollHeight;
+  const version = ++zapLogLoadVersion;
+  openLogZapId = String(zapId);
+  if (zapLogBufferZapId !== openLogZapId) {
+    zapLogBuffer = ZapLog.createLogBuffer(5000);
+    zapLogBufferZapId = openLogZapId;
   }
-
+  document.getElementById('logModalTitle').textContent = `Log — ${zapName}`;
+  logContainer.dataset.zapId = openLogZapId;
+  logContainer.replaceChildren();
+  const loading = document.createElement('p');
+  loading.className = 'log-loading';
+  loading.textContent = 'Carregando histórico do Zap...';
+  logContainer.appendChild(loading);
   logModal.classList.add('active');
+  if (zapLogBuffer.list(openLogZapId).length) renderZapLog(openLogZapId, { scrollBottom: true });
+
+  const api = window.electronAPI;
+  if (!api || typeof api.loadZapLogs !== 'function') return;
+  try {
+    const result = await api.loadZapLogs(openLogZapId, 5000);
+    if (version !== zapLogLoadVersion || openLogZapId !== String(zapId)) return;
+    if (result && result.ok === false) throw new Error(result.error || 'Falha ao carregar histórico');
+    zapLogBuffer.merge(result && result.events);
+    renderZapLog(openLogZapId, { scrollBottom: true });
+  } catch (error) {
+    if (version !== zapLogLoadVersion || openLogZapId !== String(zapId)) return;
+    console.warn('[ZAP-LOG] Falha ao carregar histórico:', error.message || error);
+    logContainer.querySelector('.log-loading')?.remove();
+    if (!zapLogBuffer.list(openLogZapId).length) {
+      const failed = document.createElement('p');
+      failed.className = 'log-load-error';
+      failed.textContent = 'Não foi possível carregar o histórico agora. Novos eventos continuarão aparecendo.';
+      logContainer.appendChild(failed);
+    }
+  }
 }
 
 // ============================================
@@ -1830,7 +2032,6 @@ function applyBillingDetailToPanel(zapId, billing) {
   const enabled = document.getElementById('panelSubscriptionEnabled');
   const label = document.getElementById('panelSubscriptionLabel');
   const config = document.getElementById('panelSubscriptionConfig');
-  const status = document.getElementById('panelSubscriptionStatus');
   if (!enabled || !billing) return;
   enabled.checked = billing.enabled === true;
   if (label) label.textContent = enabled.checked ? 'Cobrança de assinatura ativada' : 'Cobrança de assinatura desativada';
@@ -1840,11 +2041,6 @@ function applyBillingDetailToPanel(zapId, billing) {
   document.getElementById('panelBillingDueDay').value = billing.dueDay == null ? defaults.dueDay : billing.dueDay;
   document.getElementById('panelBillingGraceDays').value = billing.graceDays == null ? defaults.graceDays : billing.graceDays;
   document.getElementById('panelBillingAmount').value = Number(billing.monthlyAmount == null ? defaults.monthlyAmount : billing.monthlyAmount).toFixed(2);
-  if (status) {
-    const labels = { paid: 'Em dia', pending: 'A vencer', grace: 'Em carência', overdue: 'Pagamento em atraso', cancelled: 'Mês isento', own_use: 'Desativada' };
-    status.textContent = enabled.checked ? (labels[billing.status] || billing.status) : '';
-    status.className = `panel-subscription-status billing-status-text-${billing.status || 'own_use'}`;
-  }
 }
 
 async function refreshPanelBilling(zapId) {
@@ -1857,24 +2053,15 @@ async function refreshPanelBilling(zapId) {
     applyBillingDetailToPanel(zapId, normalized);
     return normalized;
   } catch (error) {
-    const status = document.getElementById('panelSubscriptionStatus');
-    if (status && currentPanelZapId != null && String(currentPanelZapId) === String(zapId)) {
-      status.textContent = error.message || String(error);
-      status.className = 'panel-subscription-status billing-status-text-overdue';
-    }
+    console.warn('Falha ao carregar assinatura:', error);
     return null;
   }
 }
 
 async function savePanelBilling(zapId, enabled) {
   if (!window.electronAPI || !window.electronAPI.billingSave) throw new Error('API de assinatura indisponível');
-  const status = document.getElementById('panelSubscriptionStatus');
   const toggle = document.getElementById('panelSubscriptionEnabled');
   if (toggle) toggle.disabled = true;
-  if (status) {
-    status.textContent = 'Salvando assinatura...';
-    status.className = 'panel-subscription-status';
-  }
   try {
     const result = await window.electronAPI.billingSave(String(zapId), {
       enabled: !!enabled,
@@ -1913,11 +2100,7 @@ function setupPanelBilling(zapId) {
       await savePanelBilling(zapId, toggle.checked);
     } catch (error) {
       toggle.checked = !toggle.checked;
-      const status = document.getElementById('panelSubscriptionStatus');
-      if (status) {
-        status.textContent = error.message || String(error);
-        status.className = 'panel-subscription-status billing-status-text-overdue';
-      }
+      showAppAlert('Não foi possível salvar a assinatura: ' + (error.message || String(error)));
     }
   };
   ['panelBillingDueDay', 'panelBillingGraceDays', 'panelBillingAmount'].forEach((id) => {
@@ -1927,11 +2110,7 @@ function setupPanelBilling(zapId) {
       try {
         await savePanelBilling(zapId, true);
       } catch (error) {
-        const status = document.getElementById('panelSubscriptionStatus');
-        if (status) {
-          status.textContent = error.message || String(error);
-          status.className = 'panel-subscription-status billing-status-text-overdue';
-        }
+        showAppAlert('Não foi possível salvar a assinatura: ' + (error.message || String(error)));
         await refreshPanelBilling(zapId);
       }
     };
@@ -2002,7 +2181,7 @@ function openZapPanel(zapId) {
         applyZapIcon(z);
         renderZaps(zapsData);
       } catch (e) {
-        alert('Não foi possível trocar o ícone: ' + e.message);
+        showAppAlert('Não foi possível trocar o ícone: ' + e.message);
       }
     };
   }
@@ -2163,7 +2342,7 @@ function openZapPanel(zapId) {
     // Apply personality changes
     z.area = areaInput.value.trim();
     if (z.personality === 'especialista' && !z.area) {
-      alert('Informe a área de atuação do especialista.');
+      showAppAlert('Informe a área de atuação do especialista.');
       areaInput.focus();
       return;
     }
@@ -2207,7 +2386,7 @@ function openZapPanel(zapId) {
     } catch (err) {
       saveRestartBtn.innerHTML = `<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="#e74c3c" stroke-width="3"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg> Erro!`;
       setTimeout(() => { saveRestartBtn.innerHTML = originalHTML; saveRestartBtn.disabled = false; }, 2000);
-      alert('Erro ao salvar/reiniciar: ' + err.message);
+      showAppAlert('Erro ao salvar/reiniciar: ' + err.message);
       applyRuntimeStatus(z, 'disconnected');
     }
   };
@@ -3066,10 +3245,13 @@ function renderContactsPage() {
         const contacts = (conversations || []).filter(c => c && c.contact && c.contact.id && !c.contact.id.includes('@g.us'));
         setContactsBlocked(z, contacts, true);
         saveZaps();
-        alert('Todos os contatos do Zap "' + zap.name + '" foram desativados!');
-        loadContactsForZap(z, item.querySelector('.contact-zap-contacts'));
+        await loadContactsForZap(z, item.querySelector('.contact-zap-contacts'));
+        clearTimeout(item.contactCheckboxTimer);
+        item.classList.add('show-contact-checkboxes');
+        item.contactCheckboxTimer = setTimeout(() => item.classList.remove('show-contact-checkboxes'), 4000);
+        showAppAlert('Todos os contatos do Zap "' + zap.name + '" foram desativados!');
       } catch (err) {
-        alert('Erro ao desativar: ' + err.message);
+        showAppAlert('Erro ao desativar: ' + err.message);
       }
     });
 
@@ -3436,7 +3618,7 @@ function renderBillingPage() {
           monthlyAmount: Number(form.elements.monthlyAmount.value)
         });
       } catch (error) {
-        alert('Não foi possível salvar a assinatura: ' + (error.message || String(error)));
+        showAppAlert('Não foi possível salvar a assinatura: ' + (error.message || String(error)));
         button.disabled = false;
       }
     };
@@ -3495,9 +3677,9 @@ async function cancelMonthlyBillingPayment(zapId, period, button) {
   const invoice = item && item.billing.invoices.find((entry) => entry.period === period);
   if (!item || !invoice || invoice.paid || invoice.cancelled) return;
   const periodLabel = formatBillingPeriod(period);
-  if (!window.confirm(`Cancelar o pagamento de ${periodLabel}? O mês será isento, não gerará atraso ou bloqueio e o sistema passará para o próximo mês.`)) return;
+  if (!(await confirmAppAction(`Cancelar o pagamento de ${periodLabel}? O mês será isento, não gerará atraso ou bloqueio e o sistema passará para o próximo mês.`, { danger: true }))) return;
   if (!window.electronAPI || !window.electronAPI.billingCancel) {
-    alert('API de cancelamento indisponível.');
+    showAppAlert('API de cancelamento indisponível.');
     return;
   }
   if (button) button.disabled = true;
@@ -3506,7 +3688,7 @@ async function cancelMonthlyBillingPayment(zapId, period, button) {
     if (!result || result.ok === false) throw new Error((result && result.error) || 'falha ao cancelar pagamento');
     await loadBillingOverview();
   } catch (error) {
-    alert('Não foi possível cancelar o pagamento: ' + (error.message || String(error)));
+    showAppAlert('Não foi possível cancelar o pagamento: ' + (error.message || String(error)));
     if (button) button.disabled = false;
   }
 }
@@ -3592,7 +3774,7 @@ function openBillingPaymentModal(zapId, period) {
   const invoice = item && item.billing.invoices.find((entry) => entry.period === period);
   if (!item || !invoice) return;
   if (!invoice.payable || invoice.paid) {
-    alert(invoice && invoice.paid ? 'Esta fatura já foi paga.' : 'O pagamento só pode ser confirmado a partir de 5 dias antes do vencimento.');
+    showAppAlert(invoice && invoice.paid ? 'Esta fatura já foi paga.' : 'O pagamento só pode ser confirmado a partir de 5 dias antes do vencimento.');
     return;
   }
   pendingBillingPayment = { zapId: String(zapId), period, invoice };
@@ -3806,7 +3988,7 @@ async function openZapContactsModal(zapId, zapName) {
       setContactsBlocked(zap, modalContacts, true);
       listContainer.querySelectorAll('.contact-auth-checkbox').forEach(cb => { cb.checked = false; });
       saveZaps();
-      alert('Todos os contatos foram desativados (' + added + ' desativados).');
+      showAppAlert('Todos os contatos foram desativados (' + added + ' desativados).');
     };
   }
 
@@ -3897,27 +4079,27 @@ function addNewZap() {
   const modelValue = document.getElementById('zapModel').value;
 
   if (!name) {
-    alert('Por favor, insira um nome para o Zap.');
+    showAppAlert('Por favor, insira um nome para o Zap.');
     return;
   }
 
   if (!phone) {
-    alert('Por favor, insira o número do WhatsApp.');
+    showAppAlert('Por favor, insira o número do WhatsApp.');
     return;
   }
   const digitsOnly = phone.replace(/\D/g, '');
   if (digitsOnly.length < 10 || digitsOnly.length > 15) {
-    alert('Número inválido. Use o formato internacional: código do país + DDD + número (exemplo: 5511999999999) — 10 a 15 dígitos.');
+    showAppAlert('Número inválido. Use o formato internacional: código do país + DDD + número (exemplo: 5511999999999) — 10 a 15 dígitos.');
     return;
   }
 
   if (personality === 'especialista' && !area) {
-    alert('Por favor, informe a área de atuação do especialista (exemplo: Psicologia, Dentista).');
+    showAppAlert('Por favor, informe a área de atuação do especialista (exemplo: Psicologia, Dentista).');
     return;
   }
 
   if (selectedProviders.length === 0) {
-    alert('Por favor, selecione pelo menos um provedor de IA.');
+    showAppAlert('Por favor, selecione pelo menos um provedor de IA.');
     return;
   }
 
@@ -3991,7 +4173,6 @@ function initProviders() {
   const addProviderBtn = document.getElementById('addProviderBtn');
   const providerModal = document.getElementById('providerModal');
   const closeProviderModalBtn = document.getElementById('closeProviderModal');
-  const cancelProviderConfig = document.getElementById('cancelProviderConfig');
   const saveProviderConfig = document.getElementById('saveProviderConfig');
   const discoverBtn = document.getElementById('discoverProviderModelsBtn');
   const addModelBtn = document.getElementById('addProviderModelBtn');
@@ -4000,7 +4181,6 @@ function initProviders() {
 
   if (addProviderBtn) addProviderBtn.addEventListener('click', () => openProviderModal());
   if (closeProviderModalBtn) closeProviderModalBtn.addEventListener('click', closeProviderModal);
-  if (cancelProviderConfig) cancelProviderConfig.addEventListener('click', closeProviderModal);
   if (saveProviderConfig) saveProviderConfig.addEventListener('click', saveProviderConfigHandler);
   if (discoverBtn) discoverBtn.addEventListener('click', discoverProviderModels);
   if (addModelBtn) addModelBtn.addEventListener('click', () => startProviderModelEdit(null));
@@ -4058,17 +4238,17 @@ function renderProvidersList() {
         </svg>
       </div>
       <div class="provider-item-info">
-        <div class="provider-item-name">${provider.name}</div>
-        <div class="provider-item-models">${provider.models.length} modelos disponíveis</div>
+        <div class="provider-item-name">${escapeHtml(provider.name)}</div>
+        <div class="provider-item-models">${escapeHtml((provider.models || []).length)} modelos disponíveis</div>
       </div>
       <div class="provider-item-actions">
-        <button class="provider-card-edit" data-id="${provider.id}" title="Configurar">
+        <button class="provider-card-edit" data-id="${escapeHtml(provider.id)}" title="Configurar">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
             <circle cx="12" cy="12" r="3"/>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>
           </svg>
         </button>
-        <button class="provider-item-btn delete" data-id="${provider.id}" title="Excluir">
+        <button class="provider-item-btn delete" data-id="${escapeHtml(provider.id)}" title="Excluir">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
             <polyline points="3 6 5 6 21 6"/>
             <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>
@@ -4109,7 +4289,19 @@ function defaultProviderUrl(name) {
 }
 
 function cacheProvidersLocal() {
-  try { localStorage.setItem('linknozap_providers', JSON.stringify(providersData)); } catch (_) {}
+  try {
+    const safe = providersData.map(provider => {
+      const copy = JSON.parse(JSON.stringify(provider || {}));
+      const keys = Array.isArray(copy.apiKeys) ? copy.apiKeys : (Array.isArray(copy.keys) ? copy.keys : (copy.apiKey ? [copy.apiKey] : []));
+      copy.hasKey = keys.some(key => !!String(key || '').trim());
+      copy.keyCount = keys.filter(key => !!String(key || '').trim()).length;
+      delete copy.apiKey;
+      delete copy.apiKeys;
+      delete copy.keys;
+      return copy;
+    });
+    localStorage.setItem('linknozap_providers', JSON.stringify(safe));
+  } catch (_) {}
 }
 
 function openProviderModal(providerId) {
@@ -4131,8 +4323,8 @@ function openProviderModal(providerId) {
   setTimeout(() => document.getElementById('providerName').focus(), 50);
 }
 
-function closeProviderModal() {
-  if (currentProviderDirty && !confirm('Descartar as alterações feitas neste provedor?')) return;
+async function closeProviderModal() {
+  if (currentProviderDirty && !(await confirmAppAction('Descartar as alterações feitas neste provedor?', { danger: true }))) return;
   document.getElementById('providerModal').classList.remove('active');
   currentProviderOriginal = null;
   currentProviderModels = [];
@@ -4331,8 +4523,8 @@ function saveProviderModel() {
   setProviderModelsStatus('Modelo salvo na lista. Clique em Salvar Provedor para gravar.', 'success');
 }
 
-function removeProviderModel(model) {
-  if (!confirm(`Apagar o modelo "${model.name || model.id}"?`)) return;
+async function removeProviderModel(model) {
+  if (!(await confirmAppAction(`Apagar o modelo "${model.name || model.id}"?`, { danger: true }))) return;
   currentProviderModels = currentProviderModels.filter((item) => item.id !== model.id);
   providerDeletedModelIds.add(model.id);
   if (currentProviderModelEditId === model.id) closeProviderModelForm();
@@ -4407,11 +4599,16 @@ async function saveProviderConfigHandler() {
 async function deleteProvider(providerId) {
   const provider = providersData.find((item) => String(item.id) === String(providerId));
   if (!provider) return;
-  if (!confirm(`Excluir "${provider.name}"? Os Zaps que usam este provedor serão atualizados.`)) return;
+  if (!(await confirmAppAction(`Excluir "${provider.name}"? Os Zaps que usam este provedor serão atualizados.`, { danger: true }))) return;
   try {
     const ok = await window.electronAPI.deleteProvider(providerId);
     if (!ok) throw new Error('O servidor não confirmou a exclusão.');
     providersData = providersData.filter((item) => String(item.id) !== String(providerId));
+    if (String(agentSelectedProvider) === String(providerId)) {
+      agentSelectedProvider = 'all';
+      try { localStorage.setItem(AGENT_PROVIDER_KEY, 'all'); } catch (_) {}
+      updateAgentProviderLabel();
+    }
     let changed = false;
     zapsData.forEach((zap) => {
       if (Array.isArray(zap.providers) && zap.providers.includes(providerId)) {
@@ -4434,7 +4631,7 @@ async function deleteProvider(providerId) {
     cacheProvidersLocal();
     renderProvidersList();
   } catch (error) {
-    alert(`Não foi possível excluir o provedor: ${error.message || error}`);
+    showAppAlert(`Não foi possível excluir o provedor: ${error.message || error}`);
   }
 }
 
@@ -4538,9 +4735,9 @@ function openProviderConfig(providerId) {
   renderProvModelsList();
 }
 
-function closeProviderConfig() {
+async function closeProviderConfig() {
   if (provDirty && providerSnapshot) {
-    if (!confirm('Descartar as alterações feitas neste provedor?')) return;
+    if (!(await confirmAppAction('Descartar as alterações feitas neste provedor?', { danger: true }))) return;
     const idx = providersData.findIndex(p => p.id === providerSnapshot.id);
     if (idx >= 0) providersData[idx] = providerSnapshot;
   }
@@ -4708,12 +4905,12 @@ function startEditProvKey(row, index) {
   const confirmBtn = main.querySelector('[data-action="confirm"]');
   const cancelBtn = main.querySelector('[data-action="cancel"]');
 
-  confirmBtn.addEventListener('click', () => {
+  confirmBtn.addEventListener('click', async () => {
     const newValue = normalizeKeyValue(valueInput.value);
-    if (!newValue) { alert('Informe a chave API.'); return; }
+    if (!newValue) { showAppAlert('Informe a chave API.'); return; }
     const hint = keyPrefixHint(provider.id);
     if (hint && !keyLooksValidFor(provider.id, newValue)) {
-      if (!confirm(`Esta chave não parece válida para ${provider.name} (formato esperado: ${hint}).\nSalvar mesmo assim?`)) {
+      if (!(await confirmAppAction(`Esta chave não parece válida para ${provider.name} (formato esperado: ${hint}).\nSalvar mesmo assim?`, { danger: true }))) {
         return;
       }
     }
@@ -4737,15 +4934,15 @@ function startEditProvKey(row, index) {
   valueInput.select();
 }
 
-function removeProvKey(index) {
+async function removeProvKey(index) {
   const provider = currentEditingProvider;
   if (!provider) return;
   const keys = provider.apiKeys || [];
   if (keys.length <= 1) {
-    alert('O provedor precisa de pelo menos uma chave API.');
+    showAppAlert('O provedor precisa de pelo menos uma chave API.');
     return;
   }
-  if (!confirm('Remover esta chave API?')) return;
+  if (!(await confirmAppAction('Remover esta chave API?', { danger: true }))) return;
   keys.splice(index, 1);
   provider.apiKeys = keys;
   if (Array.isArray(provider.apiKeyNames)) provider.apiKeyNames.splice(index, 1);
@@ -4766,16 +4963,16 @@ function closeProvKeyForm() {
   if (form) form.style.display = 'none';
 }
 
-function confirmAddProvKey() {
+async function confirmAddProvKey() {
   const provider = currentEditingProvider;
   if (!provider) return;
   const name = document.getElementById('provKeyNameInput').value.trim();
   const value = normalizeKeyValue(document.getElementById('provKeyValueInput').value);
-  if (!value) { alert('Informe a chave API.'); return; }
+  if (!value) { showAppAlert('Informe a chave API.'); return; }
 
   const hint = keyPrefixHint(provider.id);
   if (hint && !keyLooksValidFor(provider.id, value)) {
-    if (!confirm(`Esta chave não parece válida para ${provider.name} (formato esperado: ${hint}).\nAdicionar mesmo assim?`)) {
+    if (!(await confirmAppAction(`Esta chave não parece válida para ${provider.name} (formato esperado: ${hint}).\nAdicionar mesmo assim?`, { danger: true }))) {
       return;
     }
   }
@@ -4862,7 +5059,7 @@ function confirmEditProvName() {
   if (!currentEditingProvider) return;
   const input = document.getElementById('provNameInput');
   const value = input.value.trim();
-  if (!value) { alert('Informe um nome para o provedor.'); return; }
+  if (!value) { showAppAlert('Informe um nome para o provedor.'); return; }
   if (value !== currentEditingProvider.name) {
     currentEditingProvider.name = value;
     document.getElementById('provDetailName').textContent = value;
@@ -4925,11 +5122,11 @@ function saveProviderChanges() {
   if (!provider) return;
 
   const name = (document.getElementById('provDetailName').textContent || '').trim();
-  if (!name) { alert('Por favor, insira um nome para o provedor.'); return; }
+  if (!name) { showAppAlert('Por favor, insira um nome para o provedor.'); return; }
   provider.name = name;
 
   const keys = (provider.apiKeys || []).map(k => (k || '').trim()).filter(Boolean);
-  if (keys.length === 0) { alert('Por favor, mantenha pelo menos uma chave API.'); return; }
+  if (keys.length === 0) { showAppAlert('Por favor, mantenha pelo menos uma chave API.'); return; }
   provider.apiKeys = keys;
   provider.apiKey = keys[0];
 
@@ -5101,16 +5298,19 @@ function initWhatsApp() {
     showTypingIndicator(zapId, chatId, isTyping);
   });
 
-  window.electronAPI.onWhatsAppLog((data) => {
-    addLog(data.zapId, data.type, data.msg);
-    if (data.type === 'error' && data.zapId != null) {
-      const z = zapsData.find(x => String(x.id) === String(data.zapId));
-      if (z) z.lastErrorAt = Date.now();
-      if (currentPanelZapId != null && String(currentPanelZapId) === String(data.zapId)) {
-        try { refreshPanelStatusUI(data.zapId); } catch (_) {}
+  if (window.electronAPI && typeof window.electronAPI.onZapLog === 'function') {
+    window.electronAPI.onZapLog((data) => {
+      if (!data) return;
+      addLog(data.zapId, data.type, data.msg, data);
+      if (data.type === 'error' && data.zapId != null) {
+        const z = zapsData.find(x => String(x.id) === String(data.zapId));
+        if (z) z.lastErrorAt = Date.now();
+        if (currentPanelZapId != null && String(currentPanelZapId) === String(data.zapId)) {
+          try { refreshPanelStatusUI(data.zapId); } catch (_) {}
+        }
       }
-    }
-  });
+    });
+  }
 
   if (window.electronAPI.onWhatsAppContactsUpdated) {
     window.electronAPI.onWhatsAppContactsUpdated((data) => {
@@ -5181,12 +5381,23 @@ function initConnectModal() {
   if (modal) modal.addEventListener('click', (e) => { if (e.target === modal) closeConnectModal(); });
 
   if (copyBtn) {
+    const copyIcon = copyBtn.innerHTML;
+    let copyResetTimer = null;
     copyBtn.addEventListener('click', () => {
       const code = document.getElementById('pairingCodeValue').textContent;
       if (!code) return;
       navigator.clipboard.writeText(code).then(() => {
-        copyBtn.textContent = 'Copiado!';
-        setTimeout(() => { copyBtn.textContent = 'Copiar Código'; }, 2000);
+        copyBtn.classList.add('copied');
+        copyBtn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+        copyBtn.title = 'Copiado!';
+        copyBtn.setAttribute('aria-label', 'Copiado!');
+        clearTimeout(copyResetTimer);
+        copyResetTimer = setTimeout(() => {
+          copyBtn.classList.remove('copied');
+          copyBtn.innerHTML = copyIcon;
+          copyBtn.title = 'Copiar código';
+          copyBtn.setAttribute('aria-label', 'Copiar código');
+        }, 2000);
       });
     });
   }
@@ -5343,7 +5554,7 @@ function autoGeneratePairingCode(zapId, zapPhone) {
 
 
 async function connectZapWithMethod(zapId, phone, method) {
-  if (!window.electronAPI) { alert('Integração com WhatsApp não disponível.'); return; }
+  if (!window.electronAPI) { showAppAlert('Integração com WhatsApp não disponível.'); return; }
 
   const cleanPhone = phone ? String(phone).replace(/\D/g, '') : '';
   if (!cleanPhone) {
@@ -6378,7 +6589,7 @@ async function sendChatMessage() {
     );
   } catch (error) {
     console.error('Erro ao enviar mensagem:', error);
-    alert('Erro ao enviar mensagem: ' + error.message);
+    showAppAlert('Erro ao enviar mensagem: ' + error.message);
   }
 }
 
@@ -6463,7 +6674,8 @@ function escapeHtml(str) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 function formatDateShort(ts) {
@@ -6510,7 +6722,7 @@ async function persistTrainings(deletedFiles = []) {
     await window.electronAPI.saveTrainings(trainingsData, deletedFiles);
   } catch (e) {
     console.error('Erro ao salvar treinamentos:', e);
-    alert('Erro ao salvar treinamentos.');
+    showAppAlert('Erro ao salvar treinamentos.');
   }
 }
 
@@ -6542,14 +6754,14 @@ function renderTrainingZapsList() {
       <div class="training-zap-info">
         <div class="training-zap-name-row">
           <span class="training-zap-name">${escapeHtml(zap.name)}</span>
-          <span class="training-zap-phone">${escapeHtml(zap.phone)}</span>
-          <button type="button" class="training-zap-copy" title="Copiar número">
+          <button type="button" class="training-zap-copy" title="Copiar número" aria-label="Copiar número">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
               <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
             </svg>
           </button>
         </div>
+        <span class="training-zap-phone">${escapeHtml(zap.phone)}</span>
       </div>
       <div class="training-zap-meta">
         <span class="training-zap-count">${count} treinamento${count === 1 ? '' : 's'}</span>
@@ -6600,9 +6812,11 @@ function renderTrainingsList() {
   const container = document.getElementById('trainingsList');
   if (!container || currentTrainingZapId == null) return;
 
+  const list = trainingsData[String(currentTrainingZapId)] || [];
+  const library = document.getElementById('imageLibrary');
+  if (library) library.style.display = list.length ? '' : 'none';
   renderImageLibrary();
 
-  const list = trainingsData[String(currentTrainingZapId)] || [];
   if (list.length === 0) {
     container.innerHTML = '<p class="empty-hint">Nenhum treinamento ainda. Clique em "Adicionar Treinamento" para começar.</p>';
     return;
@@ -6832,12 +7046,12 @@ function addTrainingLinkFromInputs() {
   const url = (urlInput?.value || '').trim();
   const description = (descInput?.value || '').trim();
 
-  if (!url) { alert('Digite o endereço do link.'); return; }
+  if (!url) { showAppAlert('Digite o endereço do link.'); return; }
   if (!/^https?:\/\//i.test(url) && !/^[\w-]+(\.[\w-]+)+/.test(url)) {
-    alert('Link inválido. Comece com https:// (exemplo: https://exemplo.com/cardapio).');
+    showAppAlert('Link inválido. Comece com https:// (exemplo: https://exemplo.com/cardapio).');
     return;
   }
-  if (modalPendingLinks.length >= 10) { alert('Máximo de 10 links por treinamento.'); return; }
+  if (modalPendingLinks.length >= 10) { showAppAlert('Máximo de 10 links por treinamento.'); return; }
 
   const normalized = /^https?:\/\//i.test(url) ? url : 'https://' + url;
   modalPendingLinks.push({
@@ -6857,11 +7071,11 @@ async function processTrainingFiles(fileList) {
   for (const file of files) {
     if (!file.type || !file.type.startsWith('image/')) continue;
     if (file.size > 5 * 1024 * 1024) {
-      alert(`Imagem "${file.name}" maior que 5MB.`);
+      showAppAlert(`Imagem "${file.name}" maior que 5MB.`);
       continue;
     }
     if (modalPendingImages.length >= 10) {
-      alert('Máximo de 10 imagens por treinamento.');
+      showAppAlert('Máximo de 10 imagens por treinamento.');
       break;
     }
     try {
@@ -6878,7 +7092,7 @@ async function processTrainingFiles(fileList) {
       });
     } catch (e) {
       console.error('Erro ao ler imagem:', e);
-      alert(`Erro ao ler a imagem "${file.name}".`);
+      showAppAlert(`Erro ao ler a imagem "${file.name}".`);
     }
   }
   renderModalImages();
@@ -6933,7 +7147,7 @@ async function saveTrainingFromModal() {
   const content = (document.getElementById('trainingContent')?.value || '').trim();
 
   if (!content && modalPendingImages.length === 0 && modalPendingLinks.length === 0) {
-    alert('Adicione um conteúdo, uma imagem ou um link.');
+    showAppAlert('Adicione um conteúdo, uma imagem ou um link.');
     return;
   }
 
@@ -7016,7 +7230,7 @@ async function handleTrainingListAction(e) {
   }
 
   if (action === 'delete') {
-    if (!confirm('Excluir este treinamento?')) return;
+    if (!(await confirmAppAction('Excluir este treinamento?', { danger: true }))) return;
     const deleted = [];
     if (Array.isArray(t.images)) {
       t.images.forEach(img => {
@@ -7285,8 +7499,8 @@ function updateAutoMsgConnectBtn() {
 
 function autoMsgConnect() {
   const zap = getAutoMsgSelectedZap();
-  if (!zap) { alert('Escolha uma conta no botão > (canto inferior esquerdo).'); return; }
-  if (getZapStatusInfo(zap).online) { alert('Esta conta já está conectada.'); return; }
+  if (!zap) { showAppAlert('Escolha uma conta no botão > (canto inferior esquerdo).'); return; }
+  if (getZapStatusInfo(zap).online) { showAppAlert('Esta conta já está conectada.'); return; }
   openConnectModal(zap.id, zap.name, zap.phone);
 }
 
@@ -7405,7 +7619,7 @@ function autoMsgOnFiles(fileList) {
   const files = Array.from(fileList || []);
   for (const f of files) {
     if (f.size > MAX) {
-      alert(`Arquivo grande demais (máximo de 15 MB): ${f.name}`);
+      showAppAlert(`Arquivo grande demais (máximo de 15 MB): ${f.name}`);
       continue;
     }
     const reader = new FileReader();
@@ -7419,7 +7633,7 @@ function autoMsgOnFiles(fileList) {
       });
       autoMsgRenderChips();
     };
-    reader.onerror = () => alert(`Não foi possível ler o arquivo: ${f.name}`);
+    reader.onerror = () => showAppAlert(`Não foi possível ler o arquivo: ${f.name}`);
     reader.readAsDataURL(f);
   }
 }
@@ -7442,7 +7656,7 @@ async function autoMsgToggleMic() {
     return;
   }
   if (!navigator.mediaDevices || typeof MediaRecorder === 'undefined') {
-    alert('Ditado indisponível nesta versão do sistema.');
+    showAppAlert('Ditado indisponível nesta versão do sistema.');
     return;
   }
   try {
@@ -7470,10 +7684,10 @@ async function autoMsgToggleMic() {
           input.value = (input.value ? input.value.replace(/\s+$/, '') + ' ' : '') + String(text).trim();
           input.focus();
         } else {
-          alert('Não consegui transcrever o áudio. Tente falar mais perto do microfone.');
+          showAppAlert('Não consegui transcrever o áudio. Tente falar mais perto do microfone.');
         }
       } catch (e) {
-        alert('Erro ao transcrever: ' + (e && e.message ? e.message : e));
+        showAppAlert('Erro ao transcrever: ' + (e && e.message ? e.message : e));
       } finally {
         btn.textContent = 'Ditar';
         btn.title = 'Ditar mensagem (voz)';
@@ -7485,7 +7699,7 @@ async function autoMsgToggleMic() {
     btn.textContent = 'Gravando...';
     btn.title = 'Clique para parar a gravação';
   } catch (e) {
-    alert('Microfone indisponível: ' + (e && e.message ? e.message : e));
+    showAppAlert('Microfone indisponível: ' + (e && e.message ? e.message : e));
   }
 }
 
@@ -7500,7 +7714,7 @@ async function autoMsgSend() {
   const attachments = autoMsgAttachments.slice();
 
   if (!zap) {
-    alert('Escolha a conta no botão > (canto inferior esquerdo) antes de enviar.');
+    showAppAlert('Escolha a conta no botão > (canto inferior esquerdo) antes de enviar.');
     return;
   }
   if (!text && !attachments.length) return;
@@ -7535,15 +7749,15 @@ async function autoMsgSend() {
 async function autoMsgStop() {
   const s = autoMsgState;
   if (!s || s.status !== 'running') {
-    alert('Nenhuma campanha em andamento.');
+    showAppAlert('Nenhuma campanha em andamento.');
     return;
   }
-  if (!confirm('Parar a campanha? A fila será mantida e pode continuar depois.')) return;
+  if (!(await confirmAppAction('Parar a campanha? A fila será mantida e pode continuar depois.', { danger: true }))) return;
   try {
     const next = await window.electronAPI.autoMsgStop();
     if (next) renderAutoMsgState(next);
   } catch (e) {
-    alert('Erro ao parar: ' + (e && e.message ? e.message : e));
+    showAppAlert('Erro ao parar: ' + (e && e.message ? e.message : e));
   }
 }
 
@@ -7585,6 +7799,22 @@ let agentRecorder = null;
 let agentImages = [];
 let agentImageSeq = 0;
 let agentInChatMode = false;
+let agentTranscript = [];
+let agentSelectedProvider = 'all';
+let agentProgressNode = null;
+let agentProgressMessage = 'Analisando o pedido.';
+let agentProgressTimer = null;
+let agentStartedAt = 0;
+let agentActiveRunId = '';
+let agentPendingConfirmation = null;
+const AGENT_CACHE_KEY = 'linknozap_agent_chat_v1';
+const AGENT_PROVIDER_KEY = 'linknozap_agent_provider';
+const AGENT_MUTATING_TOOLS = new Set([
+  'add_zap', 'update_zap', 'delete_zap', 'block_contact', 'unblock_contact', 'block_all_existing',
+  'add_training', 'delete_training', 'send_message', 'pairing_code', 'reconnect_zap',
+  'reconnect_all_zaps', 'retry_failed_audio', 'sync_server_config', 'restart_transcription_service',
+  'resume_server', 'pause_server', 'restart_backend_service', 'restart_server', 'restart_vps'
+]);
 
 function initDashboardChat() {
   const input = document.getElementById('dashChatInput');
@@ -7592,8 +7822,33 @@ function initDashboardChat() {
   const sendBtn = document.getElementById('dashChatSend');
   const micBtn = document.getElementById('dashChatMic');
   const filesBtn = document.getElementById('dashChatFiles');
+  const providerToggle = document.getElementById('dashProviderToggle');
+  const providerMenu = document.getElementById('dashProviderMenu');
 
-  if (sendBtn) sendBtn.addEventListener('click', sendAgentMessage);
+  loadAgentCache();
+  renderAgentTranscript();
+  updateAgentProviderLabel();
+
+  if (sendBtn) sendBtn.addEventListener('click', () => sendAgentMessage());
+  if (providerToggle) providerToggle.addEventListener('click', () => {
+    if (providerMenu && providerMenu.hidden) openAgentProviderMenu();
+    else closeAgentProviderMenu();
+  });
+  if (providerMenu) providerMenu.addEventListener('click', (event) => {
+    const option = event.target.closest('[data-agent-provider]');
+    if (!option) return;
+    agentSelectedProvider = option.dataset.agentProvider || 'all';
+    try { localStorage.setItem(AGENT_PROVIDER_KEY, agentSelectedProvider); } catch (_) {}
+    updateAgentProviderLabel();
+    closeAgentProviderMenu();
+    saveAgentCache();
+  });
+  document.addEventListener('click', (event) => {
+    if (!event.target.closest('#dashAgentProvider')) closeAgentProviderMenu();
+  });
+  if (window.electronAPI && typeof window.electronAPI.onAgentProgress === 'function') {
+    window.electronAPI.onAgentProgress(updateAgentProgress);
+  }
 
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -7613,6 +7868,140 @@ function initDashboardChat() {
 
   if (micBtn) micBtn.addEventListener('click', toggleDashDictation);
   if (filesBtn) filesBtn.addEventListener('click', attachDashFile);
+}
+
+function normalizeAgentProviderSelection() {
+  const valid = agentSelectedProvider === 'all' || providersData.some(provider => String(provider.id) === String(agentSelectedProvider));
+  if (!valid) {
+    agentSelectedProvider = 'all';
+    try { localStorage.setItem(AGENT_PROVIDER_KEY, 'all'); } catch (_) {}
+  }
+  updateAgentProviderLabel();
+  return valid;
+}
+
+function loadAgentCache() {
+  try {
+    const selected = localStorage.getItem(AGENT_PROVIDER_KEY);
+    if (selected) agentSelectedProvider = selected;
+  } catch (_) {}
+  try {
+    const cacheApi = window.electronAPI && window.electronAPI.agentCache;
+    const raw = cacheApi && typeof cacheApi.load === 'function' ? cacheApi.load() : null;
+    const cached = raw ? JSON.parse(raw) : null;
+    if (!cached || typeof cached !== 'object') return;
+    agentHistory = Array.isArray(cached.history)
+      ? cached.history.filter(item => item && ['user', 'assistant'].includes(item.role) && typeof item.content === 'string').slice(-40)
+      : [];
+    agentTranscript = Array.isArray(cached.transcript)
+      ? cached.transcript.filter(item => item && ['user', 'assistant'].includes(item.role) && typeof item.content === 'string').slice(-40)
+      : [];
+    if (!agentTranscript.length && agentHistory.length) {
+      agentTranscript = agentHistory.map(item => ({ role: item.role, content: item.content, images: [], tools: [] }));
+    }
+  } catch (_) {
+    agentHistory = [];
+    agentTranscript = [];
+  }
+}
+
+function saveAgentCache() {
+  const history = agentHistory.slice(-40).map(item => ({ role: item.role, content: String(item.content || '').slice(-12000) }));
+  const transcript = agentTranscript.slice(-40).map((item, index, list) => {
+    const recentImages = index >= list.length - 4;
+    const images = recentImages && Array.isArray(item.images)
+      ? item.images.filter(im => im && /^data:image\/(?:png|jpeg|webp);base64,/i.test(im.dataUrl) && im.dataUrl.length <= 1500000).slice(0, 2)
+      : [];
+    return { role: item.role, content: String(item.content || '').slice(-12000), images, tools: Array.isArray(item.tools) ? item.tools.slice(-20) : [] };
+  });
+  const payload = { version: 1, provider: agentSelectedProvider, history, transcript };
+  const cacheApi = window.electronAPI && window.electronAPI.agentCache;
+  if (!cacheApi || typeof cacheApi.save !== 'function') return;
+  if (!cacheApi.save(payload)) {
+    try {
+      payload.transcript = payload.transcript.map(item => ({ ...item, images: [] }));
+      cacheApi.save(payload);
+    } catch (_) {}
+  }
+}
+
+function renderAgentTranscript() {
+  const box = document.getElementById('dashChatMessages');
+  if (!box) return;
+  box.replaceChildren();
+  for (const item of agentTranscript) {
+    const images = Array.isArray(item.images) ? item.images.filter(im => im && /^data:image\/(?:png|jpeg|webp);base64,/i.test(im.dataUrl)).slice(0, 4) : [];
+    appendDashBubble(item.role, item.content, images);
+    for (const step of Array.isArray(item.tools) ? item.tools.slice(-20) : []) appendDashToolLine(step);
+  }
+  if (agentTranscript.length) enterDashChatMode();
+}
+
+function updateAgentProviderLabel() {
+  const label = document.getElementById('dashProviderLabel');
+  if (!label) return;
+  const provider = providersData.find(item => String(item.id) === String(agentSelectedProvider));
+  label.textContent = agentSelectedProvider === 'all'
+    ? 'Modelo automático'
+    : (provider ? `Automático · ${provider.name}` : 'Modelo automático');
+  label.title = label.textContent;
+}
+
+function renderAgentProviderOptions() {
+  const menu = document.getElementById('dashProviderMenu');
+  if (!menu) return;
+  menu.replaceChildren();
+  const makeOption = (id, name, detail) => {
+    const option = document.createElement('button');
+    option.type = 'button';
+    option.className = 'dash-provider-option';
+    option.dataset.agentProvider = id;
+    option.setAttribute('role', 'option');
+    option.setAttribute('aria-selected', String(id === agentSelectedProvider));
+    const label = document.createElement('span');
+    label.textContent = name;
+    const meta = document.createElement('small');
+    meta.textContent = detail;
+    option.append(label, meta);
+    return option;
+  };
+  menu.appendChild(makeOption('all', 'Todos os provedores', `${providersData.length} disponíveis`));
+  for (const provider of providersData) {
+    menu.appendChild(makeOption(String(provider.id), provider.name || provider.id, `${(provider.models || []).length} modelos`));
+  }
+  if (!providersData.length) {
+    const empty = document.createElement('div');
+    empty.className = 'dash-progress-text';
+    empty.textContent = 'Nenhum provedor carregado ainda.';
+    menu.appendChild(empty);
+  }
+}
+
+function openAgentProviderMenu() {
+  const menu = document.getElementById('dashProviderMenu');
+  const toggle = document.getElementById('dashProviderToggle');
+  if (!menu || !toggle) return;
+  normalizeAgentProviderSelection();
+  renderAgentProviderOptions();
+  menu.hidden = false;
+  toggle.setAttribute('aria-expanded', 'true');
+  if (window.electronAPI && window.electronAPI.loadProviders) {
+    Promise.resolve(window.electronAPI.loadProviders()).then(list => {
+      if (Array.isArray(list) && list.length) {
+        providersData = list;
+        if (!menu.hidden) renderAgentProviderOptions();
+        updateAgentProviderLabel();
+      }
+    }).catch(() => {});
+  }
+}
+
+function closeAgentProviderMenu() {
+  const menu = document.getElementById('dashProviderMenu');
+  const toggle = document.getElementById('dashProviderToggle');
+  if (!menu || !toggle) return;
+  menu.hidden = true;
+  toggle.setAttribute('aria-expanded', 'false');
 }
 
 function updateDashHint() {
@@ -7653,8 +8042,25 @@ function setDashBusy(busy) {
   agentBusy = busy;
   const sendBtn = document.getElementById('dashChatSend');
   const input = document.getElementById('dashChatInput');
+  const micBtn = document.getElementById('dashChatMic');
+  const filesBtn = document.getElementById('dashChatFiles');
+  const providerToggle = document.getElementById('dashProviderToggle');
   if (sendBtn) sendBtn.disabled = busy;
   if (input) input.disabled = busy;
+  if (micBtn) micBtn.disabled = busy;
+  if (filesBtn) filesBtn.disabled = busy;
+  if (providerToggle) providerToggle.disabled = busy;
+  if (busy) {
+    agentStartedAt = Date.now();
+    agentProgressMessage = 'Analisando o pedido e as evidências.';
+    if (agentProgressTimer) clearInterval(agentProgressTimer);
+    agentProgressTimer = setInterval(updateAgentProgressText, 1000);
+  } else {
+    if (agentProgressTimer) clearInterval(agentProgressTimer);
+    agentProgressTimer = null;
+    agentProgressNode = null;
+    closeAgentProviderMenu();
+  }
 }
 
 function appendDashBubble(role, text, images) {
@@ -7667,6 +8073,7 @@ function appendDashBubble(role, text, images) {
     const wrap = document.createElement('div');
     wrap.className = 'dash-msg-attach';
     images.forEach(im => {
+      if (!im || !/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(String(im.dataUrl || ''))) return;
       const img = document.createElement('img');
       img.src = im.dataUrl;
       wrap.appendChild(img);
@@ -7689,63 +8096,161 @@ function appendDashToolLine(step) {
   box.scrollTop = box.scrollHeight;
 }
 
+function appendAgentConfirmation(confirmation) {
+  const box = document.getElementById('dashChatMessages');
+  if (!box || !confirmation || !confirmation.token) return;
+  agentPendingConfirmation = confirmation;
+  const panel = document.createElement('div');
+  panel.className = 'dash-agent-confirm';
+  const title = document.createElement('strong');
+  title.textContent = 'Confirmação necessária';
+  const description = document.createElement('span');
+  description.textContent = confirmation.summary || confirmation.tool || 'Executar a ação solicitada';
+  const actions = document.createElement('div');
+  actions.className = 'dash-agent-confirm-actions';
+  const confirm = document.createElement('button');
+  confirm.type = 'button';
+  confirm.className = 'dash-agent-confirm-btn confirm';
+  confirm.textContent = 'Confirmar';
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.className = 'dash-agent-confirm-btn';
+  cancel.textContent = 'Cancelar';
+  const choose = async (shouldCancel) => {
+    confirm.disabled = true;
+    cancel.disabled = true;
+    await sendAgentMessage({ confirmationToken: confirmation.token, cancel: shouldCancel });
+  };
+  confirm.addEventListener('click', () => choose(false));
+  cancel.addEventListener('click', () => choose(true));
+  actions.append(confirm, cancel);
+  panel.append(title, description, actions);
+  box.appendChild(panel);
+  box.scrollTop = box.scrollHeight;
+}
+
 function showDashTyping() {
   const box = document.getElementById('dashChatMessages');
   if (!box) return null;
   const div = document.createElement('div');
   div.className = 'dash-msg dash-msg-agent dash-typing';
-  div.innerHTML = '<span class="dash-dot"></span><span class="dash-dot"></span><span class="dash-dot"></span>';
+  for (let i = 0; i < 3; i++) {
+    const dot = document.createElement('span');
+    dot.className = 'dash-dot';
+    div.appendChild(dot);
+  }
+  const label = document.createElement('span');
+  label.className = 'dash-progress-text';
+  label.textContent = agentProgressMessage;
+  div.appendChild(label);
   box.appendChild(div);
   box.scrollTop = box.scrollHeight;
+  agentProgressNode = div;
+  updateAgentProgressText();
   return div;
 }
 
-async function sendAgentMessage() {
+function agentElapsedText() {
+  if (!agentStartedAt) return '';
+  const seconds = Math.max(0, Math.floor((Date.now() - agentStartedAt) / 1000));
+  const minutes = Math.floor(seconds / 60);
+  return `${String(minutes).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+function updateAgentProgressText() {
+  if (!agentProgressNode || !agentProgressNode.parentNode) return;
+  const label = agentProgressNode.querySelector('.dash-progress-text');
+  if (!label) return;
+  const elapsed = agentElapsedText();
+  label.textContent = `${elapsed ? elapsed + ' · ' : ''}${agentProgressMessage}`;
+  const box = document.getElementById('dashChatMessages');
+  if (box) box.scrollTop = box.scrollHeight;
+}
+
+function updateAgentProgress(event) {
+  if (!agentBusy || !event) return;
+  if (event.runId && agentActiveRunId && event.runId !== agentActiveRunId) return;
+  if (event.runId) agentActiveRunId = event.runId;
+  const phase = String(event.phase || 'thinking');
+  if (phase === 'model') {
+    agentProgressMessage = event.modelId ? `Testando ${event.providerName || 'provedor'} · ${event.modelId}` : 'Testando o próximo modelo disponível.';
+  } else if (phase === 'plan') {
+    agentProgressMessage = event.message || 'Planejando uma ação segura.';
+  } else if (phase === 'tool') {
+    agentProgressMessage = event.message || (event.ok ? 'Ferramenta concluída.' : 'A ferramenta falhou; avaliando o próximo passo.');
+  } else {
+    agentProgressMessage = event.message || 'Analisando o pedido e as evidências.';
+  }
+  updateAgentProgressText();
+}
+
+async function sendAgentMessage(options = {}) {
   const input = document.getElementById('dashChatInput');
   if (!input || agentBusy) return;
-  const text = input.value.trim();
-  const images = agentImages.slice();
+  const confirmationToken = typeof options === 'string' ? options : String(options.confirmationToken || '');
+  const cancelConfirmation = !!(options && options.cancel);
+  const text = confirmationToken ? (cancelConfirmation ? 'cancelar' : 'confirmar') : input.value.trim();
+  const images = confirmationToken ? [] : agentImages.slice();
   if (!text && !images.length) return;
 
-  const mentions = collectDashMentions(text);
-  input.value = '';
-  updateDashHint();
-  hideDashMentionDropdown();
-  agentMentions = {};
-  agentImages = [];
-  const attachRow = document.getElementById('dashCardAttach');
-  if (attachRow) attachRow.innerHTML = '';
-  syncDashAttachUI();
+  const mentions = confirmationToken ? {} : collectDashMentions(text);
+  if (!confirmationToken) {
+    input.value = '';
+    updateDashHint();
+    hideDashMentionDropdown();
+    agentMentions = {};
+    agentImages = [];
+    const attachRow = document.getElementById('dashCardAttach');
+    if (attachRow) attachRow.innerHTML = '';
+    syncDashAttachUI();
+  }
+  normalizeAgentProviderSelection();
+  agentPendingConfirmation = null;
 
   enterDashChatMode();
-
+  const userContent = text || (images.length ? `[${formatCount(images.length, 'imagem enviada', 'imagens enviadas')}]` : '');
   appendDashBubble('user', text, images);
+  agentHistory.push({ role: 'user', content: userContent });
+  agentTranscript.push({ role: 'user', content: userContent, images, tools: [] });
+  saveAgentCache();
   setDashBusy(true);
+  agentActiveRunId = '';
   const typing = showDashTyping();
 
   try {
     const res = await window.electronAPI.agentChat({
       message: text,
-      history: agentHistory.slice(-16),
+      history: agentHistory.slice(-40),
       mentions,
+      providerId: agentSelectedProvider,
+      confirmationToken: confirmationToken || undefined,
       images: images.map(im => ({ dataUrl: im.dataUrl, mime: im.mime, name: im.name }))
     });
+    if (res && res.runId) agentActiveRunId = res.runId;
     if (typing && typing.parentNode) typing.parentNode.removeChild(typing);
-    agentHistory.push({
-      role: 'user',
-      content: text || (images.length ? `[${formatCount(images.length, 'imagem enviada', 'imagens enviadas')}]` : '')
-    });
     const steps = (res && res.steps) || [];
     steps.forEach(appendDashToolLine);
     const reply = (res && res.reply) || 'Sem resposta.';
     appendDashBubble('agent', reply);
     agentHistory.push({ role: 'assistant', content: reply });
-    if (steps.some(s => s.ok)) await syncDataAfterAgent();
+    agentTranscript.push({
+      role: 'assistant',
+      content: reply,
+      images: [],
+      tools: steps.map(step => ({ tool: step.tool, ok: !!step.ok, info: String(step.info || '').slice(0, 500) }))
+    });
+    if (res && res.awaitingConfirmation && res.confirmation) appendAgentConfirmation(res.confirmation);
+    if (steps.some(step => step.ok && AGENT_MUTATING_TOOLS.has(step.tool))) await syncDataAfterAgent();
   } catch (e) {
     if (typing && typing.parentNode) typing.parentNode.removeChild(typing);
-    appendDashBubble('agent', 'Erro ao conversar com o agente: ' + (e && e.message ? e.message : e));
+    const reply = 'Erro ao conversar com o agente: ' + (e && e.message ? e.message : e);
+    appendDashBubble('agent', reply);
+    agentHistory.push({ role: 'assistant', content: reply });
+    agentTranscript.push({ role: 'assistant', content: reply, images: [], tools: [] });
   } finally {
     setDashBusy(false);
+    agentActiveRunId = '';
+    saveAgentCache();
     input.focus();
   }
 }
@@ -7956,7 +8461,7 @@ function startAgentDictationSegment(session) {
   } catch (error) {
     session.stopping = true;
     finishAgentDictation(session);
-    alert('Não consegui iniciar o ditado: ' + (error.message || error));
+    showAppAlert('Não consegui iniciar o ditado: ' + (error.message || error));
     return;
   }
 
@@ -7978,7 +8483,7 @@ function startAgentDictationSegment(session) {
       .catch((error) => {
         if (!session.errorShown) {
           session.errorShown = true;
-          alert('Não consegui transcrever um trecho do ditado: ' + (error.message || error));
+          showAppAlert('Não consegui transcrever um trecho do ditado: ' + (error.message || error));
         }
       });
     if (session.stopping || session.finished) finishAgentDictation(session);
@@ -7990,7 +8495,7 @@ function startAgentDictationSegment(session) {
   } catch (error) {
     session.stopping = true;
     finishAgentDictation(session);
-    alert('Não consegui iniciar o ditado: ' + (error.message || error));
+    showAppAlert('Não consegui iniciar o ditado: ' + (error.message || error));
     return;
   }
   session.segmentTimer = setTimeout(() => {
@@ -8017,7 +8522,7 @@ async function toggleDashDictation() {
   }
 
   if (!navigator.mediaDevices || typeof MediaRecorder === 'undefined') {
-    alert('Ditado indisponível nesta versão do sistema.');
+    showAppAlert('Ditado indisponível nesta versão do sistema.');
     return;
   }
 
@@ -8053,7 +8558,7 @@ async function toggleDashDictation() {
     }
   } catch (_) {
     if (stream) stream.getTracks().forEach(track => track.stop());
-    alert('Não consegui acessar o microfone.');
+    showAppAlert('Não consegui acessar o microfone.');
   } finally {
     agentDictationStarting = false;
     if (!agentDictating) btn.disabled = false;
@@ -8071,7 +8576,7 @@ function attachDashFile() {
     if (!files.length) return;
     for (const f of files) {
       if (!f.type || !f.type.startsWith('image/')) {
-        alert('"' + f.name + '" não é uma imagem.');
+        showAppAlert('"' + f.name + '" não é uma imagem.');
         continue;
       }
       try {
@@ -8080,7 +8585,7 @@ function attachDashFile() {
         agentImages.push({ id, dataUrl, mime: f.type, name: f.name });
         addDashAttachChip(id, dataUrl, f.name);
       } catch (_) {
-        alert('Não consegui ler a imagem: ' + f.name);
+        showAppAlert('Não consegui ler a imagem: ' + f.name);
       }
     }
     syncDashAttachUI();
@@ -9119,9 +9624,7 @@ async function refreshServerOverview() {
 async function restartServer() {
   if (!window.electronAPI || !window.electronAPI.serverRestart) return;
   const question = 'Reiniciar o servidor agora?\n\nA VPS inteira será reiniciada e o aplicativo volta sozinho em cerca de 1 minuto. As conversas continuam salvas.';
-  const ok = window.electronAPI.nativeConfirm
-    ? window.electronAPI.nativeConfirm(question)
-    : window.confirm(question);
+  const ok = await confirmAppAction(question, { danger: true });
   if (!ok) return;
   const btn = document.getElementById('serverRestartBtn');
   if (btn) {
@@ -9134,7 +9637,7 @@ async function restartServer() {
   try {
     const r = await window.electronAPI.serverRestart();
     if (r && r.ok === false) {
-      alert(`Não foi possível reiniciar o servidor: ${r.error || 'erro desconhecido'}`);
+      showAppAlert(`Não foi possível reiniciar o servidor: ${r.error || 'erro desconhecido'}`);
       return;
     }
     started = true;
@@ -9287,10 +9790,10 @@ function initServerPage() {
         } else if (r && r.ok) {
           flashTermAction(downloadBtn, 'Log salvo!');
         } else if (r && !r.canceled) {
-          alert(r.error || 'Não foi possível salvar o log.');
+          showAppAlert(r.error || 'Não foi possível salvar o log.');
         }
       } catch (e) {
-        alert('Erro ao salvar o log: ' + e.message);
+        showAppAlert('Erro ao salvar o log: ' + e.message);
       }
     });
   }

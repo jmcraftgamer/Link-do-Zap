@@ -17,14 +17,61 @@ function createTokenStore(url) {
   const key = safeStorageKey(url);
   return {
     get() {
-      try { return localStorage.getItem(key) || memory || ''; } catch (_) { return memory; }
+      try {
+        const stored = ipcRenderer.sendSync('secure-store-get', key) || '';
+        if (stored) return stored;
+        const legacy = localStorage.getItem(key) || '';
+        if (legacy) {
+          memory = legacy;
+          ipcRenderer.sendSync('secure-store-set', key, legacy);
+          localStorage.removeItem(key);
+        }
+      } catch (_) {}
+      return memory || '';
     },
     set(value) {
       memory = String(value || '');
       try {
-        if (memory) localStorage.setItem(key, memory);
-        else localStorage.removeItem(key);
+        ipcRenderer.sendSync('secure-store-set', key, memory);
+        localStorage.removeItem(key);
       } catch (_) { /* memoria serve para a sessao */ }
+    }
+  };
+}
+
+function createSecureCache() {
+  const key = 'linknozap_agent_chat_v1';
+  let memory = '';
+  return {
+    load() {
+      try {
+        const stored = ipcRenderer.sendSync('secure-store-get', key) || '';
+        if (stored) return stored;
+        const legacy = localStorage.getItem(key) || '';
+        if (legacy) {
+          memory = legacy;
+          ipcRenderer.sendSync('secure-store-set', key, legacy);
+          localStorage.removeItem(key);
+          return legacy;
+        }
+      } catch (_) {}
+      return memory || null;
+    },
+    save(value) {
+      try {
+        const text = typeof value === 'string' ? value : JSON.stringify(value);
+        memory = text;
+        ipcRenderer.sendSync('secure-store-set', key, text);
+        localStorage.removeItem(key);
+        return true;
+      } catch (_) { return false; }
+    },
+    clear() {
+      memory = '';
+      try {
+        ipcRenderer.sendSync('secure-store-set', key, '');
+        localStorage.removeItem(key);
+      } catch (_) {}
     }
   };
 }
@@ -50,6 +97,7 @@ const localWindowApi = {
   focusWindow: () => ipcRenderer.send('window-focus'),
   nativeAlert: (msg) => ipcRenderer.sendSync('app-alert', msg),
   nativeConfirm: (msg) => ipcRenderer.sendSync('app-confirm', msg),
+  agentCache: createSecureCache(),
 
   // Conexao com o backend na VPS (sempre via processo principal)
   remoteConfigGet: () => ipcRenderer.invoke('remote-config-get'),
@@ -116,17 +164,19 @@ const localDataApi = {
 
   // Agente IA do Dashboard
   agentChat: (payload) => ipcRenderer.invoke('agent-chat', payload),
+  onAgentProgress: (callback) => ipcRenderer.on('agent-progress', (e, data) => callback(data)),
 
   // WhatsApp events
   onWhatsAppPairingCode: (callback) => ipcRenderer.on('whatsapp-pairing-code', (e, data) => callback(data)),
   onWhatsAppStatus: (callback) => ipcRenderer.on('whatsapp-status', (e, data) => callback(data)),
   onWhatsAppMessage: (callback) => ipcRenderer.on('whatsapp-message', (e, data) => callback(data)),
   onWhatsAppTyping: (callback) => ipcRenderer.on('whatsapp-typing', (e, data) => callback(data)),
-  onWhatsAppLog: (callback) => ipcRenderer.on('whatsapp-log', (e, data) => callback(data)),
+  onZapLog: (callback) => ipcRenderer.on('zap-log', (e, data) => callback(data)),
   onWhatsAppContactsUpdated: (callback) => ipcRenderer.on('whatsapp-contacts-updated', (e, data) => callback(data)),
 
   // Data persistence
   loadZaps: () => ipcRenderer.invoke('load-zaps'),
+  loadZapLogs: (zapId, limit) => ipcRenderer.invoke('load-zap-logs', zapId, limit),
   saveZaps: (data, opts) => ipcRenderer.invoke('save-zaps', data, opts),
   billingSave: (zapId, data) => ipcRenderer.invoke('billing-save', zapId, data),
   billingCheck: (zapId) => ipcRenderer.invoke('billing-check', zapId),
@@ -163,7 +213,14 @@ function buildRemoteApi(api) {
       setServerUrl: (url) => safe.setServerUrl(url),
       hasToken: () => safe.hasToken(),
       login: (password) => safe.login(password),
-      logout: () => safe.logout(),
+      logout: () => {
+        const result = safe.logout();
+        try {
+          localStorage.removeItem('linknozap_providers');
+          localStorage.removeItem('linknozap_agent_chat_v1');
+        } catch (_) {}
+        return result;
+      },
       health: () => safe.health(),
       me: () => safe.me(),
       connectEvents: () => safe.connectEvents()

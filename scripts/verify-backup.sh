@@ -32,7 +32,8 @@ fi
 
 echo "1/4 Gerando backup de teste em $DEST ..."
 # BACKUP_STOP_SERVICE=0: nao mexe no servico durante a verificacao.
-BACKUP_STOP_SERVICE=0 bash "$APP_DIR/scripts/backup.sh" "$DEST"
+BACKUP_SCRIPT="${BACKUP_SCRIPT:-$APP_DIR/scripts/backup.sh}"
+BACKUP_STOP_SERVICE=0 bash "$BACKUP_SCRIPT" "$DEST"
 
 FILE="$(ls -1t "$DEST"/assistente-zap_*.tar.gz* 2>/dev/null | head -n1 || true)"
 if [[ -z "$FILE" ]]; then

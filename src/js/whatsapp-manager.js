@@ -679,6 +679,8 @@ class WhatsAppManager {
       chatCursors: new Map(),
       // IDs ja processados nesta sessao (evita responder duas vezes o backlog)
       processedMsgKeys: new Set(),
+      // IDs de interacoes ja registradas no log (inclui reentregas/retry)
+      loggedMessageKeys: new Set(),
       // Reentregas do evento de mensagens enviadas (autochat/IA/dono).
       processedCreateKeys: new Set(),
       // true enquanto o catch-up do backlog esta rodando
@@ -1005,14 +1007,12 @@ class WhatsAppManager {
         }
 
         const msgId = this._ensureMsgKey(msg);
-        const bodyTxt = msg.body || '';
 
         // Anti-loop: mensagem enviada pelo NOSSO app/IA nunca volta para a IA.
         // No autochat a mensagem manual do dono E a entrada da IA, entao so
         // descartamos o que sabemos ser envio nosso.
         if (isOwnSend) {
           if (msgId && data.aiSentIds) { data.aiSentIds.add(msgId); this._trimSet(data.aiSentIds, 500); }
-          this.logToApp(zapId, 'info', `Autochat: resposta da IA ignorada (anti-loop): "${bodyTxt.substring(0, 60)}"`);
           return;
         }
 
@@ -1022,7 +1022,7 @@ class WhatsAppManager {
           for (let i = 0; i < keys.length - 100; i++) data.messages.delete(keys[i]);
         }
 
-        const result = await this.handleMessage(zapId, msg);
+        const result = await this.handleMessage(zapId, msg, { fromMessageCreate: true });
         if (result && result.retry) this._releaseMessageKey(data, msg, 'processedCreateKeys');
       } catch (e) {
         console.error('[AUTOCHAT] Erro ao processar message_create:', e);
@@ -1266,6 +1266,23 @@ class WhatsAppManager {
         }
       };
 
+      if (!msg.fromMe || (opts && opts.fromMessageCreate)) {
+        const number = contactNumber || String(chatId).split('@')[0];
+        const preview = body || (isAudioType ? '[ÁUDIO]' : '[MÍDIA]');
+        this._logIncomingOnce(zapId, msg, {
+          category: 'message.incoming',
+          actor: msg.fromMe ? 'owner' : 'contact',
+          chatId,
+          contactName,
+          contactNumber: number,
+          messageId: messageData.id,
+          correlationId: messageData.id,
+          content: preview,
+          timestamp: Number(msg.timestamp) || 0,
+          msg: `Recebido de ${contactName} (${number}) [${msg.type || 'mensagem'}]: "${preview}"`
+        });
+      }
+
       // =============================================
       // SEMPRE popula conversas (para a UI funcionar)
       // =============================================
@@ -1424,13 +1441,9 @@ class WhatsAppManager {
 
       this._setChatCursor(zapId, chatId, msgTs);
       const accepted = !result || result.accepted !== false;
-      if (accepted) {
-        this.logToApp(zapId, msg.fromMe ? 'outgoing' : 'incoming',
-          `${msg.fromMe ? 'Mensagem para si mesmo' : 'Recebido'} de ${contactName} (${msg.type}): "${body.substring(0, 120)}"`);
-        if (isAudioType) {
-          if (audioFailed) this.logToApp(zapId, 'warning', `Audio de ${contactName} sem midia acessivel ou download falhou.`);
-          else if (audioInfo) this.logToApp(zapId, 'info', `Audio detectado de ${contactName} (${rawMime || 'ptt'}).`);
-        }
+      if (accepted && isAudioType) {
+        if (audioFailed) this.logToApp(zapId, 'warning', `Audio de ${contactName} sem midia acessivel ou download falhou.`);
+        else if (audioInfo) this.logToApp(zapId, 'info', `Audio detectado de ${contactName} (${rawMime || 'ptt'}).`);
       }
       return { accepted, reason: result && result.reason };
     } catch (error) {
@@ -1552,6 +1565,28 @@ class WhatsAppManager {
       }
       return '';
     } catch (_) { return ''; }
+  }
+
+  _logIncomingOnce(zapId, msg, details) {
+    const data = this.clients.get(String(zapId));
+    const messageId = this._ensureMsgKey(msg);
+    const key = messageId || [
+      msg && msg.timestamp, details && details.chatId, details && details.contactNumber,
+      details && details.content, msg && msg.type
+    ].join('|');
+    if (!key) return false;
+    if (data) {
+      if (!data.loggedMessageKeys) data.loggedMessageKeys = new Set();
+      if (data.loggedMessageKeys.has(key)) return false;
+      data.loggedMessageKeys.add(key);
+      this._trimSet(data.loggedMessageKeys, 2000);
+    }
+    this.logToApp(zapId, 'incoming', details.msg, {
+      ...details,
+      id: `incoming:${zapId}:${messageId || key}`,
+      ts: details.timestamp ? details.timestamp * 1000 : Date.now()
+    });
+    return true;
   }
 
   _claimMessageKey(data, msg, setName = 'processedMsgKeys') {
@@ -2642,7 +2677,6 @@ class WhatsAppManager {
     try {
       const sentMsg = await this._sendRobust(zapId, resolved.ids, (client, id) => client.sendMessage(id, msgText));
       markAiSentId(sentMsg);
-      this.logToApp(zapId, 'success', `Mensagem enviada para ${targetId}`);
       this._recordOutgoing(zapId, targetId, msgText, source, sentMsg);
       return { success: true, msgId: this._ensureMsgKey(sentMsg) };
     } catch (e) {
@@ -2670,7 +2704,6 @@ class WhatsAppManager {
         try {
           const sentMsg = await lastMsg.reply(msgText);
           markAiSentId(sentMsg);
-          this.logToApp(zapId, 'success', `Mensagem enviada via reply para ${targetId}`);
           this._recordOutgoing(zapId, targetId, msgText, source, sentMsg);
           return { success: true, msgId: this._ensureMsgKey(sentMsg) };
         } catch (replyError) {
@@ -2734,7 +2767,6 @@ class WhatsAppManager {
         d2.aiSentIds.add(sid);
         this._trimSet(d2.aiSentIds, 500);
       }
-      this.logToApp(zapId, 'success', `Midia enviada para ${targetId}: ${mediaData.name}`);
       this._recordOutgoing(zapId, targetId, mediaData.name || '[mídia]', source, sentMsg, { hasMedia: true, mimetype: mediaData.mimeType || '' });
       return mediaData.returnId ? { success: true, msgId: sid || null } : { success: true };
     } catch (e) {
@@ -2752,10 +2784,9 @@ class WhatsAppManager {
         }
       }
       if (lastMsg) {
-        await lastMsg.reply(media);
-        this.logToApp(zapId, 'success', `Midia enviada via reply para ${targetId}: ${mediaData.name}`);
-        this._recordOutgoing(zapId, targetId, mediaData.name || '[mídia]', source, null, { hasMedia: true, mimetype: mediaData.mimeType || '' });
-        return mediaData.returnId ? { success: true, msgId: null } : { success: true };
+        const sentMsg = await lastMsg.reply(media);
+        this._recordOutgoing(zapId, targetId, mediaData.name || '[mídia]', source, sentMsg, { hasMedia: true, mimetype: mediaData.mimeType || '' });
+        return mediaData.returnId ? { success: true, msgId: this._ensureMsgKey(sentMsg) || null } : { success: true };
       }
       this.logToApp(zapId, 'error', `Falha ao enviar midia: ${e.message}`);
       throw e;
@@ -3105,7 +3136,7 @@ class WhatsAppManager {
     const quoted = (quotedMsgId && clientData.messages) ? clientData.messages.get(quotedMsgId) : null;
     if (!quoted || typeof quoted.reply !== 'function') {
       this.logToApp(zapId, 'warning', `Mensagem citada indisponivel (${quotedMsgId}) - enviando sem citacao.`);
-      return this.sendMessage(zapId, phone, msgText);
+      return this.sendMessage(zapId, phone, msgText, { source: 'ai' });
     }
 
     const d = this.clients.get(zapId);
@@ -3124,12 +3155,11 @@ class WhatsAppManager {
         d2.aiSentIds.add(sid);
         this._trimSet(d2.aiSentIds, 500);
       }
-      this.logToApp(zapId, 'success', `Mensagem enviada citando a mensagem anterior para ${targetId}`);
       this._recordOutgoing(zapId, targetId, msgText, 'ai', sentMsg);
       return { success: true, msgId: sid, quoted: true };
     } catch (e) {
       this.logToApp(zapId, 'warning', `Envio citado falhou (${e.message}) - enviando sem citacao.`);
-      return this.sendMessage(zapId, phone, msgText);
+      return this.sendMessage(zapId, phone, msgText, { source: 'ai' });
     } finally {
       const dEnd = this.clients.get(zapId);
       if (dEnd) dEnd.aiSending = false;
@@ -3542,6 +3572,22 @@ class WhatsAppManager {
       // respondido (pelo dono, pela IA ou pela UI).
       this._setChatCursor(zapId, chatId, msg.timestamp);
       this.persistContacts();
+      const actor = source === 'campaign' ? 'campaign' : (source === 'ai' ? 'ai' : 'owner');
+      const label = actor === 'ai' ? 'IA respondeu' : (actor === 'campaign' ? 'Campanha enviou' : 'Você enviou');
+      this.logToApp(zapId, 'outgoing', `${label} para ${conv.contact.name} (${number}): "${body || '[mídia]'}"`, {
+        id: `outgoing:${zapId}:${id}`,
+        category: `message.outgoing.${actor}`,
+        actor,
+        chatId,
+        contactName: conv.contact.name,
+        contactNumber: number,
+        messageId: id,
+        correlationId: e.correlationId || id,
+        content: body || '[mídia]',
+        ts: (Number(msg.timestamp) || 0) * 1000 || Date.now(),
+        timestamp: msg.timestamp,
+        metadata: { hasMedia: !!e.hasMedia, mimetype: e.mimetype || '', source }
+      });
       this.sendToRenderer('whatsapp-message', msg);
       return msg;
     } catch (err) {
@@ -3803,12 +3849,13 @@ class WhatsAppManager {
     }
   }
 
-  logToApp(zapId, type, msg) {
+  logToApp(zapId, type, msg, details) {
     // Horario no arquivo de log (a UI ja exibe o hora do renderer) - essencial
     // para diagnosticar sequencia de eventos/conexao no electron-run.log
     const ts = new Date().toTimeString().slice(0, 8);
     console.log(`[${ts}][LOG][${type}] Zap ${zapId}: ${msg}`);
-    this.sendToRenderer('whatsapp-log', { zapId, type, msg });
+    const meta = details && typeof details === 'object' ? details : {};
+    this.sendToRenderer('whatsapp-log', { ...meta, zapId, type, msg, ts: Number(meta.ts) || Date.now() });
   }
 
   // Grava o codigo de pareamento em $LINK_CODE_FILE (JSON {zapId: {code, ts}})

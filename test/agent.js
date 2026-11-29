@@ -4,8 +4,6 @@
 // ferramenta desconhecida, get_stats, block_contact, mencao @ e erro
 // de provedor sem chave.
 const assert = require('assert');
-const fs = require('fs');
-const os = require('os');
 const path = require('path');
 
 const root = path.join(__dirname, '..');
@@ -147,31 +145,34 @@ async function run() {
   });
 
   // D) send_message: envia pelo zap conectado
-  testAsync('agente: send_message envia pelo zap conectado', async () => {
+  testAsync('agente: send_message envia pelo zap conectado apos confirmacao', async () => {
     fetchQueue = [
-      googleOk('{"tool":"send_message","args":{"zap":"Teste","number":"+5511888887777","texto":"Ola!"}}'),
-      googleOk('Mensagem enviada.')
+      googleOk('{"tool":"send_message","args":{"zap":"Teste","number":"+5511888887777","texto":"Ola!"}}')
     ];
-    const res = await agent.run({ message: 'Manda Ola pra Maria no zap Teste' });
+    const pending = await agent.run({ message: 'Manda Ola pra Maria no zap Teste' });
+    assert.strictEqual(pending.awaitingConfirmation, true);
+    assert.strictEqual(sent.length, 0);
+    const res = await agent.run({ message: 'confirmar', confirmationToken: pending.confirmation.token });
     assert.strictEqual(res.steps[0].ok, true);
     assert.strictEqual(sent.length, 1);
     assert.strictEqual(sent[0].zapId, '1');
     assert.strictEqual(sent[0].phone, '+5511888887777');
     assert.strictEqual(sent[0].text, 'Ola!');
-    assert.strictEqual(res.reply, 'Mensagem enviada.');
+    assert.ok(/executada/i.test(res.reply));
   });
 
   // E) zap desconectado: envio falha com aviso claro
   testAsync('agente: send_message em zap desconectado volta ok:false', async () => {
     fetchQueue = [
-      googleOk('{"tool":"send_message","args":{"zap":"Vendas","number":"5511888887777","texto":"Oi"}}'),
-      googleOk('O zap Vendas nao esta conectado.')
+      googleOk('{"tool":"send_message","args":{"zap":"Vendas","number":"5511888887777","texto":"Oi"}}')
     ];
-    const res = await agent.run({ message: 'Manda Ola pelo zap Vendas' });
+    const pending = await agent.run({ message: 'Manda Ola pelo zap Vendas' });
+    assert.strictEqual(pending.awaitingConfirmation, true);
+    const res = await agent.run({ message: 'confirmar', confirmationToken: pending.confirmation.token });
     assert.strictEqual(res.steps[0].ok, false);
     assert.ok(/conectado/.test(res.steps[0].info), 'aviso de desconexao ausente');
     assert.strictEqual(sent.length, 1, 'nao deveria ter enviado nada');
-    assert.strictEqual(res.reply, 'O zap Vendas nao esta conectado.');
+    assert.ok(/não foi possível executar/i.test(res.reply));
   });
 
   // F) ferramenta desconhecida vira erro alimentado de volta ao modelo
@@ -273,33 +274,19 @@ async function run() {
     assert.ok(contents.includes('e agora?'), 'mensagem atual ausente');
   });
 
-  // M) block_all_existing le memorias/conversas do LINK_DATA_DIR do backend
-  testAsync('agente: block_all_existing usa LINK_DATA_DIR (VPS)', async () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zap-agent-'));
-    const zapId = String(zaps.find((z) => z.name === 'Teste').id);
-    fs.mkdirSync(path.join(tmp, 'memorias', zapId), { recursive: true });
-    fs.writeFileSync(path.join(tmp, 'memorias', zapId, 'contato.txt'), 'Falar com 5511966665555');
-    fs.writeFileSync(path.join(tmp, 'conversations.json'), JSON.stringify([
-      { zapId, contact: { id: '5511944443333@c.us' } }
-    ]));
-
-    const previous = process.env.LINK_DATA_DIR;
-    process.env.LINK_DATA_DIR = tmp;
-    try {
-      fetchQueue = [
-        googleOk('{"tool":"block_all_existing","args":{"zap":"Teste"}}'),
-        googleOk('Pronto, todos bloqueados.')
-      ];
-      const res = await agent.run({ message: 'Bloqueia todos os contatos existentes' });
-      assert.strictEqual(res.steps[0].ok, true);
-      const blocked = zaps.find((z) => z.name === 'Teste').blockedContacts;
-      assert.ok(blocked.includes('5511966665555'), 'numero da memoria nao foi bloqueado: ' + blocked);
-      assert.ok(blocked.includes('11944443333'), 'numero das conversas nao foi bloqueado: ' + blocked);
-    } finally {
-      if (previous === undefined) delete process.env.LINK_DATA_DIR;
-      else process.env.LINK_DATA_DIR = previous;
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
+  // M) block_all_existing usa contatos estruturados vivos, nunca texto livre
+  testAsync('agente: block_all_existing usa WhatsApp e o store de conversas', async () => {
+    fetchQueue = [
+      googleOk('{"tool":"block_all_existing","args":{"zap":"Teste"}}')
+    ];
+    const pending = await agent.run({ message: 'Bloqueia todos os contatos existentes' });
+    assert.strictEqual(pending.awaitingConfirmation, true);
+    const res = await agent.run({ message: 'confirmar', confirmationToken: pending.confirmation.token });
+    assert.strictEqual(res.steps[0].ok, true);
+    const blocked = zaps.find((z) => z.name === 'Teste').blockedContacts;
+    assert.ok(blocked.includes('5511988887777'), 'contato do WhatsApp nao foi bloqueado: ' + blocked);
+    assert.ok(blocked.includes('553298482734'), 'chatId do store nao foi bloqueado: ' + blocked);
+    assert.ok(!blocked.includes('5511966665555'), 'numero de texto livre nao deve ser bloqueado');
   });
 
   testAsync('agente: pairing_code nao reinicia Zap ja conectado', async () => {

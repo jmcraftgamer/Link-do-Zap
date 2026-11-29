@@ -651,7 +651,11 @@ REGRAS ANTI-ERRO (OBRIGATORIO):
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), ms);
     try {
-      return await fetch(url, { ...opts, signal: ac.signal });
+      const response = await fetch(url, { ...opts, signal: ac.signal });
+      const text = typeof response.text === 'function' ? await response.text() : '';
+      let json = {};
+      try { json = text ? JSON.parse(text) : (typeof response.json === 'function' ? await response.json() : {}); } catch (_) {}
+      return { ok: response.ok, status: response.status, json, text };
     } catch (e) {
       if (e && (e.name === 'AbortError' || e.name === 'TimeoutError')) {
         throw new Error(`${label || 'requisicao'} excedeu ${ms}ms`);
@@ -680,7 +684,7 @@ REGRAS ANTI-ERRO (OBRIGATORIO):
       headers['X-Title'] = 'Link no WhatsApp';
     }
     const resp = await this._fetchWithTimeout(url, { method: 'POST', headers, body: form }, 'whisper');
-    const j = await resp.json().catch(() => ({}));
+    const j = resp.json || {};
     if (!resp.ok) throw new Error(j.error?.message || `HTTP ${resp.status}`);
     return j.text || j.transcription || '';
   }
@@ -708,7 +712,7 @@ REGRAS ANTI-ERRO (OBRIGATORIO):
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
     }, 'gemini');
-    const j = await resp.json().catch(() => ({}));
+    const j = resp.json || {};
     if (!resp.ok) throw new Error(j.error?.message || `HTTP ${resp.status}`);
     const parts = j.candidates?.[0]?.content?.parts || [];
     return parts.map(p => p.text || '').join('');
@@ -866,7 +870,7 @@ NOME DO CLIENTE: ${contactName}
     return null;
   }
 
-  async callAI(provider, model, messages) {
+  async callAI(provider, model, messages, options = {}) {
     if (typeof messages === 'string') {
       messages = [{ role: 'user', content: messages }];
     }
@@ -900,7 +904,7 @@ NOME DO CLIENTE: ${contactName}
     let lastError = null;
     for (let i = 0; i < keys.length; i++) {
       try {
-        const out = await this.callAIWithKey(provider, model, keys[i], messages);
+        const out = await this.callAIWithKey(provider, model, keys[i], messages, options);
         this._lastGoodKey.set(providerId, keys[i]);
         return out;
       } catch (e) {
@@ -915,7 +919,7 @@ NOME DO CLIENTE: ${contactName}
     throw lastError || new Error('Falha na chamada da IA');
   }
 
-  async callAIWithKey(provider, model, apiKey, messages) {
+  async callAIWithKey(provider, model, apiKey, messages, options = {}) {
     const providerName = String(provider.name || '').toLowerCase();
     const type = provider.type || (
       providerName.includes('openrouter') ? 'openrouter'
@@ -924,19 +928,19 @@ NOME DO CLIENTE: ${contactName}
     );
 
     if (type === 'openrouter') {
-      return this.callOpenRouter(provider, model.id, apiKey, messages);
+      return this.callOpenRouter(provider, model.id, apiKey, messages, options);
     }
     if (type === 'google') {
-      return this.callGoogleAI(provider, model.id, apiKey, messages);
+      return this.callGoogleAI(provider, model.id, apiKey, messages, options);
     }
     if (provider.baseUrl || type === 'openai') {
-      return this.callOpenAICompatible(provider, model.id, apiKey, messages);
+      return this.callOpenAICompatible(provider, model.id, apiKey, messages, options);
     }
 
     if (model.id && model.id.includes('/') && !provider.baseUrl) {
-      return this.callOpenRouter(provider, model.id, apiKey, messages);
+      return this.callOpenRouter(provider, model.id, apiKey, messages, options);
     }
-    return this.callOpenAICompatible(provider, model.id, apiKey, messages);
+    return this.callOpenAICompatible(provider, model.id, apiKey, messages, options);
   }
 
   // Resposta cortada no meio (finish_reason=length / MAX_TOKENS): corta na
@@ -1055,7 +1059,7 @@ NOME DO CLIENTE: ${contactName}
     return head.concat(tail);
   }
 
-  async callOpenRouter(providerOrName, modelId, apiKey, messages) {
+  async callOpenRouter(providerOrName, modelId, apiKey, messages, options = {}) {
     const provider = typeof providerOrName === 'string' ? { name: providerOrName, type: 'openrouter' } : providerOrName;
     const baseUrl = provider.baseUrl || DEFAULT_BASE_URLS.openrouter;
     const response = await fetch(buildProviderEndpoint(baseUrl, 'chat/completions'), {
@@ -1066,7 +1070,8 @@ NOME DO CLIENTE: ${contactName}
         messages,
         max_tokens: 2048,
         temperature: 0.6
-      })
+      }),
+      signal: options.signal
     });
 
     const data = await response.json();
@@ -1086,7 +1091,24 @@ NOME DO CLIENTE: ${contactName}
     return content;
   }
 
-  async callGoogleAI(providerOrName, modelId, apiKey, messages) {
+  googleParts(content) {
+    if (typeof content === 'string') return [{ text: content }];
+    if (!Array.isArray(content)) return [{ text: String(content || '') }];
+    const parts = [];
+    for (const item of content) {
+      if (!item || typeof item !== 'object') continue;
+      if (item.type === 'text' && typeof item.text === 'string') {
+        parts.push({ text: item.text });
+        continue;
+      }
+      const url = item.type === 'image_url' && item.image_url ? item.image_url.url : '';
+      const match = String(url).match(/^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)$/i);
+      if (match) parts.push({ inlineData: { mimeType: match[1].toLowerCase(), data: match[2] } });
+    }
+    return parts.length ? parts : [{ text: '[Conteudo multimodal sem texto reconhecido]' }];
+  }
+
+  async callGoogleAI(providerOrName, modelId, apiKey, messages, options = {}) {
     const provider = typeof providerOrName === 'string' ? { name: providerOrName, type: 'google' } : providerOrName;
     // Usa o id EXATO vindo do painel do Zap. NUNCA remapear para modelos
     // antigos: 2.5/2.0/1.5 retornam 404 "no longer available to new users"
@@ -1099,7 +1121,7 @@ NOME DO CLIENTE: ${contactName}
       .filter(m => m.role !== 'system')
       .map(m => ({
         role: m.role === 'assistant' ? 'model' : 'user',
-        parts: [{ text: m.content }]
+        parts: this.googleParts(m.content)
       }));
 
     const systemInstruction = messages.find(m => m.role === 'system');
@@ -1122,7 +1144,8 @@ NOME DO CLIENTE: ${contactName}
     const response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
+      body: JSON.stringify(body),
+      signal: options.signal
     });
 
     const data = await response.json();
@@ -1168,7 +1191,7 @@ NOME DO CLIENTE: ${contactName}
     return text;
   }
 
-  async callOpenAICompatible(providerOrName, modelId, apiKey, messages) {
+  async callOpenAICompatible(providerOrName, modelId, apiKey, messages, options = {}) {
     const provider = typeof providerOrName === 'string' ? { name: providerOrName, type: 'openai' } : providerOrName;
     const name = String(provider.name || '').toLowerCase();
     const baseUrl = provider.baseUrl || (
@@ -1186,7 +1209,8 @@ NOME DO CLIENTE: ${contactName}
         messages,
         max_tokens: 2048,
         temperature: 0.6
-      })
+      }),
+      signal: options.signal
     });
 
     const data = await response.json();

@@ -1,0 +1,10 @@
+[Unit]
+Description=Assistente do Zap - watchdog de saude do backend
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/sbin/link-zap-watchdog
+Nice=10

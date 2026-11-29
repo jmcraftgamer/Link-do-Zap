@@ -165,6 +165,13 @@ function createContext(extra = {}) {
     'smoothLinePath'
   ].map(functionSource).join('\n'), activity);
 
+  test('renderer UI: log usa eventos canonicos e renderizacao segura', () => {
+    assert.ok(source.includes('window.electronAPI.onZapLog'));
+    assert.ok(source.includes('zapLogBuffer.groups(zapId)'));
+    assert.ok(source.includes('message.textContent = event.content || event.msg;'));
+    assert.strictEqual(source.includes('onWhatsAppLog'), false);
+  });
+
   test('renderer UI: atividade diaria tem 24 horas e acumulado correto', () => {
     const hourly = new Array(24).fill(0);
     hourly[0] = 2;

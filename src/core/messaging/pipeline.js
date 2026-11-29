@@ -106,7 +106,6 @@ function createMessagePipeline(deps) {
     } catch (_) {}
     try {
       await manager.sendMessage(String(zapId), chatId, msg, { source: 'ai' });
-      log(zapId, 'warning', 'Mensagem de erro enviada ao contato');
     } catch (e) {
       log(zapId, 'error', `Nao foi possivel enviar mensagem de erro: ${e.message}`);
     }
@@ -131,6 +130,7 @@ function createMessagePipeline(deps) {
     const { zapId, body, from, to, fromMe, chat, contact, audio } = messageData;
     const contactName = contact?.name || from;
     const chatId = chat?.id || from;
+    const contactNumber = contact?.number || String(chatId || '').split('@')[0];
     const audioFailed = !!messageData.audioFailed;
     const triggerTs = messageData.timestamp || Math.floor(Date.now() / 1000);
 
@@ -256,7 +256,6 @@ function createMessagePipeline(deps) {
     if (audioFailed && (!audio || !audio.data) && bodyIsAudioPlaceholder) {
       log(zapId, 'warning', `Audio de ${contactName} nao pôde ser baixado. Pedindo para enviar como texto.`);
       await sendErrorToWhatsApp(zapId, chatId, 'Nao consegui baixar seu audio, pode mandar como texto?');
-      log(zapId, 'outgoing', 'Mensagem de audio nao baixado respondida.');
       return { ok: false, accepted: true, reason: 'audio_download_failed' };
     }
 
@@ -292,13 +291,11 @@ function createMessagePipeline(deps) {
         if (!finalBody || !finalBody.trim() || finalBody.trim().length < 2) {
           log(zapId, 'warning', 'Transcricao vazia ou invalida. Pedindo para repetir.');
           await manager.sendMessage(String(zapId), chatId, 'Nao consegui entender seu audio, pode repetir?', { source: 'ai' });
-          log(zapId, 'outgoing', 'Mensagem de audio nao compreendido enviada.');
           return { ok: false, accepted: true, reason: 'audio_empty' };
         }
         if (finalBody.length < 3 || /^\W+$/.test(finalBody)) {
           log(zapId, 'warning', `Transcricao parece invalida: "${finalBody}". Pedindo para repetir.`);
           await manager.sendMessage(String(zapId), chatId, 'Nao entendi seu audio, pode mandar de novo?', { source: 'ai' });
-          log(zapId, 'outgoing', 'Mensagem de audio invalida respondida.');
           return { ok: false, accepted: true, reason: 'audio_invalid' };
         }
         log(zapId, 'success', `Audio transcrito: "${finalBody.substring(0, 100)}"`);
@@ -362,6 +359,7 @@ function createMessagePipeline(deps) {
 
     let response = null;
     let lastError = null;
+    let responseEntry = null;
 
     for (let i = 0; i < modelsToTry.length; i++) {
       const entry = modelsToTry[i];
@@ -385,6 +383,7 @@ function createMessagePipeline(deps) {
         const isJunk = !!(aiResponder && typeof aiResponder.isJunkResponse === 'function' && aiResponder.isJunkResponse(r));
         if (r && r.trim().length > 0 && !isJunk) {
           response = r;
+          responseEntry = entry;
           log(zapId, 'success', `Resposta obtida com ${entry.provider.name} / ${entry.model.id}`);
           break;
         } else if (r && r.trim().length > 0) {
@@ -410,6 +409,22 @@ function createMessagePipeline(deps) {
       await sendErrorToWhatsApp(zapId, chatId, 'Desculpe, tive um problema tecnico. Pode repetir sua mensagem?');
       return { ok: false, accepted: true, reason: 'all_models_failed', error: lastError };
     }
+
+    log(zapId, 'ai', `IA gerou resposta para ${contactName} (${contactNumber})`, {
+      id: `ai-response:${zapId}:${messageData.id || `${chatId}:${triggerTs}`}`,
+      category: 'ai.response',
+      actor: 'ai',
+      chatId,
+      contactName,
+      contactNumber,
+      messageId: messageData.id || '',
+      correlationId: messageData.id || '',
+      content: response,
+      metadata: {
+        provider: responseEntry && responseEntry.provider ? responseEntry.provider.name : '',
+        model: responseEntry && responseEntry.model ? responseEntry.model.id : ''
+      }
+    });
 
     const media = resolveReplyMedia(response, finalBody, enabledTrainings, (type, msg) => log(zapId, type, msg));
     const resolvedImages = media.images;
@@ -475,21 +490,12 @@ function createMessagePipeline(deps) {
         return { ok: false, accepted: true, reason: 'owner_replied' };
       }
 
-      const preview = text.substring(0, 80);
-      const label = parts.length > 1 ? `[${i + 1}/${parts.length}] ` : '';
-      const citLabel = i === quoteIndex ? ' (citando a mensagem do cliente)' : '';
-      log(zapId, 'outgoing', `Enviando ${label}${citLabel}: "${preview}..."`);
       try {
-        const sendT0 = Date.now();
         if (i === quoteIndex && typeof manager.replyMessage === 'function') {
           await manager.replyMessage(String(zapId), chatId, text, messageData.id);
         } else {
           await manager.sendMessage(String(zapId), chatId, text, { source: 'ai' });
         }
-        const sendSecs = ((Date.now() - sendT0) / 1000).toFixed(1);
-        log(zapId, 'success', parts.length > 1
-          ? `Mensagem ${i + 1}/${parts.length} enviada!${citLabel} (${sendSecs}s)`
-          : `Mensagem enviada com sucesso!${citLabel} (${sendSecs}s)`);
       } catch (error) {
         log(zapId, 'error', `ERRO ao enviar: ${error.message}`);
         throw error;
@@ -506,7 +512,6 @@ function createMessagePipeline(deps) {
         if (found.data) {
           try {
             await manager.sendMedia(String(zapId), chatId, { data: found.data, mimeType: found.mimeType || 'image/jpeg', name: found.filename || `${imgId}.jpg` }, { source: 'ai' });
-            log(zapId, 'success', `Imagem enviada: ${label}`);
             sentImageLabels.push(label);
           } catch (e) {
             log(zapId, 'error', `Falha ao enviar imagem ${imgId}: ${e.message}`);
@@ -524,15 +529,10 @@ function createMessagePipeline(deps) {
       try {
         const b64 = fs.readFileSync(abs).toString('base64');
         await manager.sendMedia(String(zapId), chatId, { data: b64, mimeType: found.mimeType || 'image/jpeg', name: found.filename || path.basename(abs) }, { source: 'ai' });
-        log(zapId, 'success', `Imagem enviada: ${label}`);
         sentImageLabels.push(label);
       } catch (e) {
         log(zapId, 'error', `Falha ao enviar imagem ${imgId}: ${e.message}`);
       }
-    }
-
-    if (resolvedLinks.length > 0) {
-      log(zapId, 'success', `Link(s) enviado(s): ${resolvedLinks.map((l) => l.name || l.description || l.url).join(', ')}`);
     }
 
     const sentNotes = [];

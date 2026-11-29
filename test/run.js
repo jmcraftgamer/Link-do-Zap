@@ -491,7 +491,7 @@ testAsync('mensagem: reentrega simultanea gera um log, um historico e uma chamad
   const logs = [];
   const rendered = [];
   let aiCalls = 0;
-  mgr.logToApp = (zapId, level, msg) => logs.push({ level, msg });
+  mgr.logToApp = (zapId, level, msg, details) => logs.push({ level, msg, details });
   mgr.sendToRenderer = (...args) => rendered.push(args);
   mgr.persistContacts = () => {};
   mgr._setChatCursor = () => {};
@@ -564,7 +564,7 @@ function makeIncomingManager(callback) {
   const mgr = new WhatsAppManager(null);
   const logs = [];
   const rendered = [];
-  mgr.logToApp = (zapId, level, msg) => logs.push({ level, msg });
+  mgr.logToApp = (zapId, level, msg, details) => logs.push({ level, msg, details });
   mgr.sendToRenderer = (...args) => rendered.push(args);
   mgr.persistContacts = () => {};
   mgr._setChatCursor = () => {};
@@ -584,11 +584,14 @@ function makeIncomingManager(callback) {
   return { mgr, logs, rendered };
 }
 
-testAsync('mensagem: filtro rejeitado nao gera log de recebida', async () => {
+testAsync('mensagem: contato bloqueado continua registrando a interacao recebida', async () => {
   const { mgr, logs } = makeIncomingManager(async () => ({ ok: false, accepted: false, reason: 'blocked_contact' }));
   const result = await mgr.handleMessage('zap-lid', makeIncomingMessage());
   assert.strictEqual(result.accepted, false);
-  assert.strictEqual(logs.filter((entry) => entry.level === 'incoming' && entry.msg.startsWith('Recebido')).length, 0);
+  const incoming = logs.filter((entry) => entry.level === 'incoming' && entry.msg.startsWith('Recebido'));
+  assert.strictEqual(incoming.length, 1);
+  assert.strictEqual(incoming[0].details.category, 'message.incoming');
+  assert.strictEqual(incoming[0].details.content, 'Oii');
 });
 
 testAsync('mensagem: falha no callback libera a chave e nova tentativa nao duplica historico', async () => {
@@ -640,10 +643,12 @@ testAsync('mensagem: autochat continua sendo enviado para a IA', async () => {
     fromMe: true,
     getChat: async () => ({ id: { _serialized: '553299344496@c.us' }, name: 'Eu', isGroup: false })
   });
-  await mgr.handleMessage('zap-lid', msg);
+  await mgr.handleMessage('zap-lid', msg, { fromMessageCreate: true });
   assert.ok(received);
   assert.strictEqual(received.selfChat, true);
-  assert.strictEqual(logs.filter((entry) => entry.level === 'outgoing' && entry.msg.startsWith('Mensagem para si mesmo')).length, 1);
+  const incoming = logs.filter((entry) => entry.level === 'incoming' && entry.msg.startsWith('Recebido'));
+  assert.strictEqual(incoming.length, 1);
+  assert.strictEqual(incoming[0].details.actor, 'owner');
 });
 
 const MEDIA = { data: 'aGVsbG8=', mimeType: 'image/png', name: 'menu.png' };

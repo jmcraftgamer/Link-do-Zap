@@ -571,6 +571,14 @@ function createRoutes({ runtime, config }) {
 
     // ------------------------------------------------------------ logs
     {
+      method: 'GET', path: '/zaps/:id/logs',
+      handler: async (ctx) => {
+        const limit = Math.max(1, Math.min(5000, Number(ctx.query.limit) || 1000));
+        const result = await invoke('load-zap-logs', String(ctx.params.id), limit);
+        return { ok: true, events: asArray(result && result.events) };
+      }
+    },
+    {
       method: 'GET', path: '/logs',
       handler: async (ctx) => {
         const lines = asArray(await invoke('server-terminal-logs'));
